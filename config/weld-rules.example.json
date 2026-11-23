@@ -1,0 +1,12 @@
+{
+  "cs_length_m": 12,
+  "ss_length_m": 6,
+  "min_remainder_m": 0.2,
+  "prefixes": {"bw": "", "sw": "G", "scw": "", "olet": "", "seton": ""},
+  "shop_suffix": "S",
+  "field_suffix": "F",
+  "weld_type_number_mode": "configured",
+  "pipe_split_number_mode": "sequence",
+  "numbering_order": "default",
+  "material_groups": {}
+}

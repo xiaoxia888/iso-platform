@@ -1,0 +1,57 @@
+"""Owned, redacted native batch execution shared by catalogue and drawing jobs."""
+import os
+import re
+import subprocess
+from threading import Thread
+import time
+
+from app.domain.models import InputError
+from app.engines.windows_job import ProcessTree
+
+
+def copy_redacted_output(source, target, password):
+    patterns = {password.encode('utf-8')}
+    try:
+        patterns.add(password.encode('gb18030'))
+    except UnicodeEncodeError:
+        pass
+    for line in iter(source.readline, b''):
+        for pattern in patterns:
+            if pattern:
+                line = line.replace(pattern, b'[REDACTED]')
+        target.write(line.decode('gb18030', errors='replace').replace(password, '[REDACTED]'))
+        target.flush()
+
+
+def run_batch(install, module, settings, password, macro, directory, progress=lambda *_: None):
+    if module not in {'IsoDraft', 'Paragon','Design'}:
+        raise InputError('不支持的 PDMS 模块。')
+    if not password:
+        raise InputError('请先保存 PDMS 密码，或配置 PDMS_PASSWORD 环境变量。')
+    if re.search(r'[\s"&|<>^%/!]', password):
+        raise InputError('当前 PDMS 批处理入口不支持该密码中的空白或命令特殊字符。')
+    scratch = directory/'scratch'
+    scratch.mkdir(exist_ok=True)
+    environment = os.environ.copy()
+    environment.pop('AVEVA_NOCONSOLE', None)
+    environment.update(pdmsuser=str(scratch)+'\\', pdmswk=str(scratch)+'\\')
+    command = ['cmd.exe', '/d', '/c', str(install/'pdms.bat'), module, 'BATCH', settings['project'],
+               settings['user']+'/'+password, settings['mdb'], macro.as_posix()]
+    started = time.monotonic()
+    with (directory/'engine.log').open('w', encoding='utf-8') as output, ProcessTree() as tree:
+        # Background servers can have no stdin handle; native ISODRAFT needs a
+        # valid handle even in BATCH mode. NUL supplies EOF without a console.
+        process = subprocess.Popen(command, cwd=scratch, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        tree.attach(process)
+        reader = Thread(target=copy_redacted_output, args=(process.stdout, output, password), daemon=True)
+        reader.start()
+        progress('PDMS 已启动。')
+        try:
+            process.wait(timeout=settings.get('timeout_seconds', 180))
+        except subprocess.TimeoutExpired as error:
+            raise InputError('PDMS 运行超时，已终止本任务的引擎进程。') from error
+        finally:
+            tree.close()
+            reader.join(timeout=10)
+    return process.returncode, round(time.monotonic()-started, 3)

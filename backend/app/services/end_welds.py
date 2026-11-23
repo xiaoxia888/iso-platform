@@ -1,0 +1,441 @@
+"""Plan cross-line welds from the ports and continuation records in IDF."""
+from collections import defaultdict
+from dataclasses import dataclass
+import json
+import math
+import re
+
+from app.domain.branches import WALL_KINDS
+from app.domain.connections import ConnectionResolver,END_KIND
+from app.domain.geometry import point_key, segment_distance, subtract
+from app.domain.rules import WeldRules
+from app.services.welds import is_weldable
+
+PROTOCOL='idf-end-welds-v1'
+REUSE_MM=1.
+NEIGHBOUR_MM=3.
+IDF_AUTO_MM=.5
+WELD_ENDS=set(END_KIND)
+PLAIN_SMALL_END = re.compile(r'\bBLE\s*[X×/]\s*PSE\b', re.IGNORECASE)
+NOMINAL_SIZE = re.compile(r'\bDN\s*(\d+)(?:\s*[X×]\s*(?:DN\s*)?(\d+))?\b', re.IGNORECASE)
+
+
+@dataclass
+class End:
+    job:dict
+    model:object
+    part:object
+    point:tuple
+    port:dict
+    fitting:bool
+
+    @property
+    def identity(self):return self.job['id'],self.part.id,point_key(self.point,2)
+
+
+def named(value):return str(value or '').strip().lstrip('/').casefold()
+
+
+def pipeline_context(job, name):
+    return job.get('project_id'), job.get('zone_id'), named(name)
+
+
+def can_pair_zones(first, second, contexts):
+    """Keep a locally named counterpart ahead of a copy in another ZONE."""
+    project, zone, name = first
+    other_project, other_zone, other_name = second
+    if project != other_project:
+        return False
+    return zone == other_zone or ((project, zone, other_name) not in contexts and
+                                  (project, other_zone, name) not in contexts)
+
+
+def end_weld_mode(job):
+    rules = job.get('rules', {})
+    return rules.get('end_weld_mode') or WeldRules.model_validate(rules).end_weld_mode
+
+
+def free_port(model,part,point):
+    # Explicit WELD records are reusable joints rather than a second fitting.
+    return not any(other.id!=part.id and other.kind not in {'weld','support','bolt'} and
+                   (any(math.dist(point,p)<.15 for p in other.ports) or
+                    other.kind=='pipe' and len(other.ports)==2 and segment_distance(point,*other.ports)[0]<.15)
+                   for other in model.components)
+
+
+def fitting_end(part,port):
+    if part.kind in {'pipe','weld','flange','instrument','gasket','bolt','support'}:return False
+    if part.kind=='cap' and port['p_point']!=1:return False
+    if part.kind=='reducer' and port['p_point']>2:return False
+    return is_weldable(part) and port['end_type'] in WELD_ENDS and port['source']!='unresolved-default'
+
+
+def compatible(a,b):
+    if any(e.port['source']=='unresolved-default' for e in (a,b)):return False
+    types={a.port['end_type'],b.port['end_type']}
+    if types.intersection({'PL','PE'}):return bool(types.intersection({'BW','SW'}))
+    if a.port['end_type'] not in WELD_ENDS or b.port['end_type'] not in WELD_ENDS:return False
+    # IDF tubes have no SW/SC end metadata; the receiving fitting determines
+    # their connection form, just as the existing connection resolver does.
+    if a.part.kind=='pipe' or b.part.kind=='pipe':return True
+    kinds={END_KIND[a.port['end_type']],END_KIND[b.port['end_type']]}
+    return len(kinds)==1
+
+
+def socket_owner(a, b):
+    """Identify a socket mating with an explicitly specified plain small end."""
+    receiver, swage = (a, b) if a.port['end_type'] == 'SW' else (b, a)
+    if (not receiver.fitting or not swage.fitting or receiver.port['end_type'] != 'SW'
+            or swage.port['end_type'] != 'BW' or swage.part.kind != 'reducer'
+            or not swage.port['source'].startswith('skey-')
+            or any(end.port.get('unresolved_conditions') for end in (receiver, swage))):
+        return None
+    description = swage.model.materials.get(swage.part.material, {}).get('description', '')
+    swage_sizes = NOMINAL_SIZE.findall(description)
+    if not PLAIN_SMALL_END.search(description) or len(swage_sizes) != 1:
+        return None
+    large, small = swage_sizes[0]
+    if not small or int(small) >= int(large):
+        return None
+    description = receiver.model.materials.get(receiver.part.material, {}).get('description', '')
+    socket_sizes = NOMINAL_SIZE.findall(description)
+    if len(socket_sizes) != 1:
+        return None
+    run, branch = socket_sizes[0]
+    # In a reducing tee's nominal size pair, the second size applies to P3 only.
+    if branch and receiver.part.kind != 'tee':
+        return None
+    socket = branch if receiver.port['p_point'] == 3 and branch else run
+    return receiver if int(socket) == int(small) else None
+
+
+def facing_ports(a, b):
+    def direction(end):
+        for start, finish in end.part.segments:
+            for point, inside in [(start, finish), (finish, start)]:
+                if math.dist(end.point, point) < .15 and math.dist(end.point, inside) > .15:
+                    return subtract(inside, end.point)
+        return None
+
+    first, second = direction(a), direction(b)
+    return bool(first and second and sum(x*y for x, y in zip(first, second)) < -.98*math.hypot(*first)*math.hypot(*second))
+
+
+def port_evidence(end):
+    return {'reference':end.part.reference, 'skey':end.part.skey, 'idf_line':end.part.line,
+            'p_point':end.port['p_point'], 'end_type':end.port['end_type'], 'xyz_mm':list(end.point)}
+
+
+def closest_port(end, entries, resolvers):
+    points = ((job, model, part, point) for job, model, _ in entries if job['id'] != end.job['id']
+              for part in model.components if part.kind not in {'weld','support','bolt','gasket'} for point in part.ports[:4])
+    closest = min(points, key=lambda row: (math.dist(end.point, row[3]), row[2].line), default=None)
+    if not closest:
+        return None
+    job, model, part, point = closest
+    return End(job, model, part, point, resolvers[job['id']].port(part, point), False)
+
+
+def build_end_plans(entries, *, subjects=None, known_contexts=()):
+    """Confirm interfaces from IDF ports before building the weld tables."""
+    results={job['id']:{'additions':[],'suppressed':[],'suppressed_ports':[],'issues':[],'notes':[],'reused':0}
+             for job,model,rows in entries}
+    entries_by_name = defaultdict(list)
+    for entry in entries:
+        job, model, _ = entry
+        entries_by_name[job.get('project_id'), named(model.name)].append(entry)
+    context_by_id = {job['id']: pipeline_context(job, model.name) for job, model, _ in entries}
+    contexts = set(context_by_id.values()).union(known_contexts)
+    if subjects is None:
+        subjects = set(results)
+    subject_names = {(job.get('project_id'), named(model.name))
+                     for job, model, _ in entries if job['id'] in subjects}
+    boundaries = {
+        job['id']: [boundary for boundary in model.boundaries if job['id'] in subjects or
+                    (job.get('project_id'), named(boundary['other_pipeline'])) in subject_names]
+        for job, model, _ in entries
+    }
+    referenced = {(job.get('project_id'), named(boundary['other_pipeline']))
+                  for job, _, _ in entries for boundary in boundaries[job['id']]}
+    if not referenced:
+        return results
+    ends=defaultdict(list)
+    resolvers = {}
+    entry_by_id={job['id']:(job,model,rows) for job,model,rows in entries}
+    modes = {key: end_weld_mode(job) for key, (job, _, _) in entry_by_id.items()}
+    threaded_modes = {job['id']: job.get('rules', {}).get('threaded_weld_mode', 'ports') for job, _, _ in entries}
+    for job,model,rows in entries:
+        name_key=job.get('project_id'),named(model.name)
+        if not boundaries[job['id']] and name_key not in referenced:
+            continue
+        mode = modes[job['id']]
+        resolver = resolvers[job['id']] = ConnectionResolver(model)
+        for part in model.components:
+            if part.kind in {'weld','support','bolt','gasket'}:continue
+            for point in part.ports[:4]:
+                if not free_port(model,part,point):continue
+                port=resolver.port(part,point)
+                if port['end_type'] not in WELD_ENDS|{'PL','PE'}:continue
+                fitting = fitting_end(part, port) and (mode != 'deal-end' or part.idf_flags != '1200000')
+                end=End(job,model,part,tuple(point),port,fitting)
+                ends[name_key].append(end)
+    requests=[]
+    for job,model,rows in entries:
+        by_id={p.id:p for p in model.components}
+        local_ends=ends[job.get('project_id'),named(model.name)]
+        for boundary in boundaries[job['id']]:
+            part=by_id.get(boundary['component_id'])
+            point=tuple(boundary['xyz_mm'])
+            # The endpoint's plotted reference or physical weld can carry -30
+            # in place of the fitting that owns the open port.
+            if boundary.get('reference_weld') or (part and part.kind=='weld'):
+                local=[e for e in local_ends if e.job['id']==job['id'] and math.dist(e.point,point)<.15]
+            elif part:
+                local=[e for e in local_ends if e.job['id']==job['id'] and e.part.id==part.id and math.dist(e.point,point)<.15]
+            else:
+                continue
+            for end in local:requests.append((end,boundary['other_pipeline']))
+    requested = defaultdict(set)
+    for end, other in requests:
+        requested[end.identity].add(named(other))
+
+    def references(end, peer):
+        return named(peer.model.name) in requested[end.identity]
+
+    handled=set()
+    def issue(end, other, reason, *, peer=None, retained=False):
+        details = {'pipeline':end.model.name, 'other_pipeline':other, 'component_id':end.part.id,
+                   'reference':end.part.reference, 'xyz_mm':list(end.point), 'reason':reason,
+                   'local_port':port_evidence(end)}
+        if peer:
+            details.update(other_port=port_evidence(peer), distance_mm=math.dist(end.point, peer.point))
+        if retained:
+            details['resolution'] = 'retained-local'
+        results[end.job['id']]['notes' if retained else 'issues'].append(details)
+
+    def unmatched(end, other, candidates, tolerance, *, retained=False):
+        peer = closest_port(end, candidates, resolvers)
+        if not peer:
+            reason = '相邻 IDF 缺少可用于配对的元件端口。'
+        elif math.dist(end.point, peer.point) >= tolerance:
+            reason = f'最近的相邻端口超出 {tolerance:g} mm 配对距离。'
+        elif not free_port(peer.model, peer.part, peer.point):
+            reason = '相邻端口在它所属管线内已有连接。'
+        elif not compatible(end, peer):
+            reason = '两侧端口形式未能确认兼容。'
+        elif 'idf-auto' in {modes[end.job['id']], modes[peer.job['id']]}:
+            reason = '当前策略需要两侧的续接引用和明确的焊接端口。'
+        else:
+            reason = '现有续接信息不足以确认两侧配对。'
+        issue(end, other, reason, peer=peer, retained=retained)
+
+    for end,other in sorted(requests,key=lambda value:(named(value[0].model.name),value[0].part.line,value[0].identity)):
+        if end.identity in handled:continue
+        result=results[end.job['id']]
+        mode = modes[end.job['id']]
+        other_key=end.job.get('project_id'),named(other)
+        context = context_by_id[end.job['id']]
+        matching = [entry for entry in entries_by_name[other_key] if entry[0]['id'] != end.job['id'] and
+                    can_pair_zones(context, context_by_id[entry[0]['id']], contexts)]
+        candidate_ids = {job['id'] for job, _, _ in matching}
+        if end.job['id'] not in subjects and not candidate_ids.intersection(subjects):
+            continue
+        tolerance = IDF_AUTO_MM if mode == 'idf-auto' else NEIGHBOUR_MM
+        nearby = {e.identity:e for e in ends[other_key] if e.job['id'] in candidate_ids and math.dist(end.point, e.point) < tolerance}
+        coincident = [e for e in nearby.values() if math.dist(end.point, e.point) < .15]
+        peers = []
+        for e in nearby.values():
+            peer_mode = modes[e.job['id']]
+            reciprocal = references(end, e) and references(e, end)
+            if peer_mode != mode and (not reciprocal or math.dist(end.point, e.point) >= .15 or
+                                      len(requested[end.identity]) != 1 or len(requested[e.identity]) != 1):
+                continue
+            if 'idf-auto' in {mode, peer_mode} and (not reciprocal or not {end.port['end_type'], e.port['end_type']} <= WELD_ENDS):
+                continue
+            if compatible(end, e):
+                peers.append(e)
+        if mode == 'deal-end' and end.fitting:
+            peers = [e for e in peers if not e.fitting or math.dist(end.point, e.point) < REUSE_MM]
+        receiver = None
+        if not peers and mode != 'idf-auto' and len(coincident) == 1:
+            candidate = coincident[0]
+            peer_mode = modes[candidate.job['id']]
+            socket = socket_owner(end, candidate)
+            # On a one-way reference, a uniquely matching socket size and
+            # opposing component axes provide independent physical evidence.
+            if socket and peer_mode != 'idf-auto':
+                supported = references(candidate, end)
+                if not supported and socket is end and mode == peer_mode and not requested[candidate.identity]:
+                    claims = {other_end.identity for other_end, target in requests
+                              if (other_end.job.get('project_id'), named(target)) == other_key
+                              and can_pair_zones(context_by_id[other_end.job['id']],
+                                                 context_by_id[candidate.job['id']], contexts)
+                              and math.dist(other_end.point, candidate.point) < .15}
+                    supported = claims == {end.identity} and facing_ports(end, candidate)
+                if supported:
+                    receiver, peers = socket, coincident
+        if len(peers)>1:
+            issue(end,other,'相邻管线存在多个空闲且类型兼容的候选端口，未自动合并接口。')
+            handled.update([end.identity,*[e.identity for e in peers]])
+            continue
+        peer=peers[0] if peers else None
+        if peer and end.job['id'] not in subjects and peer.job['id'] not in subjects:
+            continue
+        in_scope=bool(matching)
+        if mode != 'idf-auto' and peer and end.fitting and peer.fitting and math.dist(end.point,peer.point)>=REUSE_MM:
+            issue(end,other,'两侧管件端口超出 1 mm 焊口复用容差。',peer=peer);continue
+        if peer:handled.add(peer.identity)
+        handled.add(end.identity)
+        def endpoint_rows(e):
+            return [row for row in entry_by_id[e.job['id']][2] if row['kind'] not in WALL_KINDS and
+                    row['source'] != 'split' and math.dist(row['xyz_mm'],e.point)<.15]
+
+        def has_source_weld(e):
+            return any(part.kind=='weld' and any(math.dist(p,e.point)<.15 for p in part.ports)
+                       for part in e.model.components)
+
+        candidates=[e for e in (end,peer) if e and (e.fitting or modes[e.job['id']] == 'idf-auto')
+                    and (not e.job.get('weld_table_authoritative') or endpoint_rows(e))]
+        candidates = [e for e in candidates if modes[e.job['id']] != 'deal-end' or
+                      named(other if e is end else end.model.name) in requested[e.identity]]
+        def human_rows(e):
+            return [r for r in endpoint_rows(e) if r.get('number_source') in {'manual','imported'} and r.get('number')]
+        humans=[e for e in (end,peer) if e and human_rows(e)]
+        source_owners = [e for e in (end,peer) if e and has_source_weld(e) and
+                         (not e.job.get('weld_table_authoritative') or endpoint_rows(e))]
+        kinds = {END_KIND.get(e.port['end_type']) for e in (end,peer) if e}
+        kind = next((value for value in ('scw','sw','bw') if value in kinds), 'bw')
+        if kind == 'scw':
+            port_owners = [e for e in (end,peer) if e and threaded_modes[e.job['id']] == 'ports']
+            if not (humans or source_owners or port_owners):
+                continue
+            candidates = [e for e in candidates if e in source_owners or e in port_owners]
+        if not peer and not humans and (mode != 'deal-end' or not candidates):
+            # A continuation callout names the neighbouring model. Only paired
+            # ports justify inserting a new weld. IDF's explicit welds survive
+            # independently when the local table is subsequently generated.
+            if in_scope:
+                unmatched(end, other, matching, tolerance)
+            continue
+        if len(humans)>1:
+            issue(end,other,'同一接口两侧各有人工或导入编号，请确认哪一侧保留编号。',peer=peer);continue
+        require_named_ends = mode == 'idf-auto' or bool(peer and modes[peer.job['id']] == 'idf-auto')
+        owner=humans[0] if humans else min(source_owners or candidates,
+                                          key=lambda e:(receiver is not None and e is not receiver,
+                                                        require_named_ends and e.part.kind == 'pipe',
+                                                        named(e.model.name), e.part.line, e.job['id']),default=None)
+        owners = source_owners if peer and mode == modes[peer.job['id']] == 'idf-auto' and len(source_owners) == 2 else [owner] if owner else []
+        if kind == 'scw' and not owners:
+            continue
+        if not peer and in_scope:
+            retained = bool(owner and mode == 'deal-end' and len(coincident) == 1 and
+                            not (references(coincident[0], end) or has_source_weld(coincident[0]) or human_rows(coincident[0])))
+            unmatched(end, other, matching, tolerance, retained=retained)
+        # Existing explicit welds keep their original ownership when the other end pairs.
+        for e in (end,peer) if peer else ():
+            if e in owners:continue
+            adjacent = owner or (peer if e is end else end)
+            duplicate = results[e.job['id']]
+            duplicate['suppressed_ports'].append({'component_id':e.part.id,'xyz_mm':list(e.point),
+                                                 'peer_job_id':adjacent.job['id']})
+            for row in endpoint_rows(e):
+                if row.get('number_source') not in {'manual','imported'}:
+                    duplicate['suppressed'].append(row['weld_id'])
+                    duplicate.setdefault('suppressed_links',{})[row['weld_id']]=adjacent.job['id']
+        for owner in owners:
+            neighbour=peer if owner is end else end
+            owner_mode = modes[owner.job['id']]
+            status = 'confirmed' if neighbour else 'fitting-end' if owner_mode == 'deal-end' else (
+                'unmatched' if in_scope else 'neighbour-outside-scope')
+            record={'component_id':owner.part.id,'xyz_mm':list(owner.point),'other_pipeline':neighbour.model.name if neighbour else other,
+                    'status':status,'protocol':PROTOCOL, 'method':owner_mode,
+                    'port':owner.port,'kind':kind,
+                    'reused':has_source_weld(owner) or any(r['source']!='boundary' for r in endpoint_rows(owner))}
+            if receiver:
+                record['pair_basis'] = 'matching-socket-and-plain-small-end'
+            if neighbour:
+                record['peer']={'job_id':neighbour.job['id'],'pipeline':neighbour.model.name,'component_id':neighbour.part.id,
+                    'reference':neighbour.part.reference,'port':neighbour.port,'xyz_mm':list(neighbour.point),
+                    'part':neighbour.part.__dict__,'material':neighbour.model.materials.get(neighbour.part.material,{}),
+                    'bore_unit':neighbour.model.bore_unit,
+                    'sides':next((r.get('sides',[]) for r in entry_by_id[neighbour.job['id']][2] if math.dist(r['xyz_mm'],neighbour.point)<.15),[])}
+            results[owner.job['id']]['additions'].append(record)
+            results[owner.job['id']]['reused']+=record['reused']
+    for result in results.values():
+        result['suppressed']=sorted(set(result['suppressed']))
+        result['additions']=list({(r['component_id'],point_key(r['xyz_mm'],2)):r for r in result['additions']}.values())
+    return results
+
+
+def apply_end_plan(job, plan, refreshed, *, related_names=None):
+    """Retain endpoints outside the refresh, including old saved pipe links."""
+    def carry(record):
+        peer_id = record.get('peer', {}).get('job_id')
+        if peer_id in refreshed:
+            return False
+        if record.get('status') == 'confirmed' and peer_id is not None:
+            return True
+        if related_names is not None:
+            return named(record['other_pipeline']) not in related_names
+        return False
+
+    carried = [record for record in job.get('end_weld_plan', []) if carry(record)]
+    additions = {(r['component_id'], point_key(r['xyz_mm'],2)):r for r in [*plan['additions'], *carried]}
+    links = {key: peer for key, peer in job.get('suppressed_end_links', {}).items() if peer not in refreshed}
+    links.update(plan.get('suppressed_links', {}))
+    suppressed = [port for port in job.get('suppressed_end_ports', []) if port['peer_job_id'] not in refreshed]
+    ports = {(p['component_id'], point_key(p['xyz_mm'],2)):p for p in [*suppressed, *plan['suppressed_ports']]}
+    report = job.get('end_weld_report', {})
+    def updated_entries(key):
+        kept = [item for item in report.get(key, []) if named(item['other_pipeline']) not in related_names] if related_names is not None else []
+        return [*kept, *plan.get(key, [])]
+
+    job.update(end_weld_plan=list(additions.values()), suppressed_end_links=links,
+               suppressed_end_welds=sorted(set(links) | set(plan['suppressed'])), suppressed_end_ports=list(ports.values()),
+               end_weld_report={'protocol':PROTOCOL, 'issues':updated_entries('issues'), 'notes':updated_entries('notes'),
+                                'reused':sum(record['reused'] for record in additions.values()),
+                                'suppressed':len(links), 'added':len(additions)})
+
+
+def end_plan_state(job, *, diagnostics=True):
+    state = [
+        job.get('end_weld_plan', []), job.get('suppressed_end_links', {}),
+        job.get('suppressed_end_ports', []),
+    ]
+    if diagnostics:
+        report = job.get('end_weld_report', {})
+        state.extend((report.get('issues', []), report.get('notes', [])))
+    return json.dumps(state, sort_keys=True)
+
+
+def discard_unconfirmed_automatic_ends(job):
+    """Upgrade provisional continuation welds stored by older releases."""
+    original = job.get('end_weld_plan', [])
+    if not original:
+        return False
+    edited = [row['xyz_mm'] for row in job['welds'] if row.get('number_source') in {'manual','imported'}
+              and row['kind'] not in WALL_KINDS and row['source'] != 'split']
+    retained = [record for record in original if record.get('status') == 'confirmed' or
+                record.get('status') == 'fitting-end' and end_weld_mode(job) == 'deal-end' or
+                any(math.dist(record['xyz_mm'], point)<.15 for point in edited)]
+    if len(retained) == len(original):
+        return False
+    job['end_weld_plan'] = retained
+    report = job.get('end_weld_report')
+    if report is not None:
+        report.update(added=len(retained), reused=sum(record.get('reused', False) for record in retained))
+    return True
+
+
+def remove_adjacent_duplicates(job, rows):
+    suppressed_ids = set(job.get('suppressed_end_welds', []))
+    suppressed_ports = defaultdict(list)
+    for port in job.get('suppressed_end_ports', []):
+        suppressed_ports[port['component_id']].append(port['xyz_mm'])
+    return [
+        row for row in rows
+        if row.get('number_source') in {'manual','imported'} or row['kind'] in WALL_KINDS or row['source']=='split' or
+        (row['weld_id'] not in suppressed_ids and not any(
+            math.dist(row['xyz_mm'], point)<.15 for component in row['component_ids']
+            for point in suppressed_ports.get(component, ())))
+    ]

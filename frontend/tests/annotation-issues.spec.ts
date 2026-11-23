@@ -1,0 +1,76 @@
+import {test,expect} from '@playwright/test'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import {isolatedProject} from './helpers'
+
+test('batch issues paginate and filter, export CSV and open a different pipeline weld for repair',async({page,request},info)=>{
+  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message))
+  const project=await isolatedProject(page,request)
+  await page.setViewportSize({width:1366,height:768});await page.goto('/')
+  const fixture=path.resolve('../backend/tests/data/pdms_export')
+  const files=[]
+  for(const line of ['40-B-10','40-B-11'])for(const original of ['40-B-10.idf','40-B-10_Sht_1.plt','40-B-10_Sht_1.hit']) {
+    let data=await fs.readFile(path.join(fixture,original))
+    if(original.endsWith('.idf'))data=Buffer.from(data.toString('latin1').replaceAll('40-B-10',line),'latin1')
+    files.push({name:original.replace('40-B-10',line),data:Array.from(data)})
+  }
+  const created=await page.evaluate(async input=>{
+    const form=new FormData();form.set('mode','paired');form.set('project_id',input.project)
+    for(const file of input.files)form.append('files',new Blob([new Uint8Array(file.data)]),file.name)
+    const response=await fetch('/api/tasks',{method:'POST',body:form});return {status:response.status,task:await response.json()}
+  },{project:project.id,files})
+  expect(created.status).toBe(201);const task=created.task
+  await page.reload()
+  await expect(page.getByLabel('标注检查汇总',{exact:true})).toContainText('异常管线 2')
+  await page.getByRole('button',{name:'异常管线 2',exact:true}).click()
+  await expect(page.getByLabel('任务管线范围',{exact:true})).toHaveValue('issues')
+  await expect(page.getByRole('columnheader',{name:'未定位',exact:true})).toBeVisible()
+  await page.getByRole('button',{name:'Close',exact:true}).click()
+  const count=task.summary.annotation.issue_objects
+  await page.getByRole('button',{name:`异常对象 ${count}`,exact:true}).click()
+  const list=page.getByLabel('批量标注异常清单',{exact:true})
+  await expect(list).toBeVisible()
+  await expect(list.locator('tbody tr')).toHaveCount(10)
+  await expect(page.getByLabel('标注异常分页',{exact:true})).toBeInViewport()
+  await page.getByRole('button',{name:'标注异常下一页',exact:true}).click()
+  await expect.poll(async()=>{const text=await page.getByLabel('标注异常分页',{exact:true}).innerText();return text}).toContain('2')
+  await page.getByLabel('搜索标注异常',{exact:true}).fill('40-B-11')
+  await page.getByLabel('标注异常类型',{exact:true}).selectOption('unlocated')
+  await page.getByLabel('异常对象类型',{exact:true}).selectOption('weld')
+  await expect(list.locator('tbody tr').first()).toContainText('40-B-11')
+  const href=await page.getByRole('link',{name:'导出异常清单',exact:true}).getAttribute('href')
+  const csv=await(await request.get(href!)).text();expect(csv).toContain('40-B-11');expect(csv).not.toContain('40-B-10')
+  const matching=await(await request.get(`/api/tasks/${task.id}/annotation-issues?search=40-B-11&code=unlocated&object_type=weld`)).json()
+  const target=matching.items[0]
+  await page.screenshot({path:info.outputPath('batch-issues.png')})
+  await list.locator('tbody tr').first().getByRole('button',{name:'查看焊口',exact:true}).click()
+  await expect(page.getByLabel('管线',{exact:true})).toHaveValue(target.job_id)
+  await expect(page.locator('tr[data-focused=true]')).toContainText(target.number)
+  await page.getByRole('button',{name:`异常对象 ${count}`,exact:true}).click()
+  await page.getByLabel('搜索标注异常',{exact:true}).fill('40-B-11')
+  await expect(list.locator('tbody tr').first()).toContainText('40-B-11')
+  await list.locator('tbody tr').first().getByRole('button',{name:'人工定位',exact:true}).click()
+  const image=page.getByRole('img',{name:/40-B-11 第 1 页原图/})
+  await expect(image).toBeVisible();await expect(page.getByRole('combobox',{name:'预览内容',exact:true})).toHaveValue('native')
+  const box=await image.boundingBox();expect(box).not.toBeNull()
+  await image.click({position:{x:box!.width*.55,y:box!.height*.4}})
+  await expect.poll(async()=>(await(await request.get(`/api/tasks/${task.id}/annotation-issues`)).json()).filtered).toBe(count-1)
+  await page.screenshot({path:info.outputPath('manual-repair.png')})
+  await page.setViewportSize({width:390,height:844})
+  await page.getByRole('button',{name:`异常对象 ${count-1}`,exact:true}).click()
+  await expect(list).toBeVisible();await expect(list.locator('tbody tr')).toHaveCount(10)
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+  await page.screenshot({path:info.outputPath('batch-issues-mobile.png')})
+  await page.setViewportSize({width:1366,height:768})
+  await page.getByRole('button',{name:'返回管线详情',exact:true}).click()
+  const drawing=page.waitForResponse(r=>r.url().endsWith(`/api/tasks/${task.id}/draw`)&&r.request().method()==='POST')
+  await page.getByRole('button',{name:'生成图纸',exact:true}).click()
+  expect((await drawing).ok()).toBe(true)
+  await expect.poll(async()=>(await(await request.get(`/api/tasks/${task.id}`)).json()).status,{timeout:60_000}).not.toMatch(/^(queued|drawing|parsing)$/)
+  const rendered=await(await request.get(`/api/tasks/${task.id}`)).json()
+  expect(rendered.result.incomplete).toBe(true)
+  await expect(page.getByLabel('标注检查汇总',{exact:true})).toContainText('图纸不完整 2 条')
+  await expect(page.getByLabel('标注检查汇总',{exact:true})).toContainText('图纸不完整')
+  await page.screenshot({path:info.outputPath('incomplete-result.png')})
+  expect(errors).toEqual([])
+})

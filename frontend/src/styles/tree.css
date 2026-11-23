@@ -1,0 +1,47 @@
+.workspace-grid { grid-template-columns:270px minmax(0,1fr); }
+.drawing-tree { display:flex; flex-direction:column; min-width:0; min-height:0; padding:10px 6px; gap:10px; }
+.tree-heading { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:0 4px; }
+.tree-heading h2 { font-size:14px; white-space:nowrap; }
+.tree-scroll { flex:1; min-height:0; overflow:auto; }
+.tree-node { display:flex; align-items:center; min-width:0; gap:2px; }
+.tree-node-button { flex:1; min-width:0; justify-content:flex-start; gap:5px; padding:0 4px; font-size:12px; }
+.tree-node-button small { color:var(--muted-foreground); font-size:9px; margin-left:auto; }
+.tree-node-action { opacity:.35; }
+.tree-node:hover .tree-node-action,.tree-node-action:focus-visible { opacity:1; }
+.tree-zones { margin-left:12px; padding-left:6px; border-left:1px solid var(--border); }
+.tree-pipelines { margin-left:12px; padding:4px 0 4px 6px; border-left:1px solid var(--border); }
+.tree-pipelines>input { height:28px; margin-bottom:4px; font-size:11px; }
+.tree-pipeline { width:100%; justify-content:flex-start; min-width:0; padding:0 4px; font-size:11px; }
+.tree-hint { color:var(--muted-foreground); font-size:11px; padding:8px 4px; }
+.tree-pages { display:flex; align-items:center; justify-content:center; font-size:10px; gap:2px; }
+.zone-overview { display:flex; flex-direction:column; min-width:0; min-height:0; gap:12px; }
+.zone-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.zone-heading h2 { font-size:18px; }.zone-heading p { font-size:12px; color:var(--muted-foreground); margin-top:4px; }
+.zone-overview>input { max-width:300px; }
+.zone-table { flex:1; min-height:0; overflow:auto; }.zone-table td { max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.component-scope { color:var(--muted-foreground); font-size:11px; }
+.component-table-content .weld-table-scroll table { min-width:1400px; }
+.component-table-content th:last-child,.component-table-content td:last-child { position:sticky; right:0; background:var(--background); min-width:190px; box-shadow:-1px 0 var(--border); }
+.weld-overlay [data-highlighted=true] { stroke:var(--primary); stroke-width:.8; }
+.weld-overlay [data-highlighted=true] text { fill:var(--primary); stroke:white; stroke-width:.3; }
+@media(max-width:1150px) and (min-width:901px) { .workspace-grid { grid-template-columns:245px minmax(0,1fr); } }
+@media(max-width:900px) { .workspace-grid { grid-template-columns:220px minmax(0,1fr); grid-template-rows:minmax(0,1fr); }.tree-node-button small { display:none; } }
+@media(max-width:760px) { .drawing-tree { max-height:290px; min-height:170px; }.tree-scroll { min-height:90px; }.zone-overview { min-height:350px; }.zone-heading { flex-wrap:wrap; }.tree-node-button small { display:inline; } }
+
+.structure-dialog { width:min(520px,calc(100vw - 32px)); max-width:520px; }
+.structure-dialog .drawing-tree { height:55vh; }
+.pdms-source-dialog { width:min(1000px,calc(100vw - 32px)); max-width:1000px; max-height:calc(100dvh - 32px); display:flex; flex-direction:column; overflow:hidden; }
+.pdms-source-table { max-height:45vh; overflow:auto; min-width:0; min-height:0; }
+.pdms-source-table td { white-space:normal; overflow-wrap:anywhere; }
+.pdms-source-table th { position:sticky; top:0; background:var(--background); z-index:1; }
+.pdms-source-table th:nth-child(2) { width:24%; }.pdms-source-table th:nth-child(3) { width:24%; }.pdms-source-table th:last-child { width:48%; }
+.pdms-source-filters { display:flex; align-items:center; gap:10px; flex-shrink:0; }.pdms-source-filters>input { flex:1; }
+.pdms-sync-summary { font-size:12px; color:var(--muted-foreground); }
+.pdms-sync-cell { display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
+.pdms-sync-error { color:var(--destructive); font-size:12px; }
+.pdms-source-dialog [data-slot=dialog-header],.pdms-source-dialog [data-slot=dialog-footer],.pdms-source-dialog .page-controls { flex-shrink:0; }
+
+.project-editor-dialog { width:min(560px,calc(100vw - 32px)); max-width:560px; max-height:calc(100dvh - 32px); display:flex; flex-direction:column; overflow:hidden; }
+.project-editor-dialog form { min-height:0; display:flex; flex-direction:column; gap:20px; }
+.project-editor-dialog form>[data-slot=field-group] { min-height:0; overflow:auto; padding:2px; }
+.project-editor-dialog [data-slot=dialog-header],.project-editor-dialog [data-slot=dialog-footer] { flex-shrink:0; }

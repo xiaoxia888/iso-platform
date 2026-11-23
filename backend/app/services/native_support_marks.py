@@ -1,0 +1,85 @@
+"""Native PLT geometry used to confirm support locations."""
+import math
+
+from app.domain.geometry import interpolate, point_key, subtract
+from app.services.native_port_geometry import axis_evidence, unit
+from app.services.plot_symbols import cross
+
+
+def dot(a, b):
+    return sum(x*y for x, y in zip(a, b))
+
+
+def tube_strokes(plot):
+    for path in plot.paths:
+        if len(path) not in {10, 18} or path[0] != path[-1]:
+            continue
+        start = path[0]
+        far = max(path, key=lambda p: math.dist(p, start))
+        axis = unit(subtract(far, start))
+        if axis is None:
+            continue
+        offsets = [subtract(p, start) for p in path]
+        lengths = [dot(v, axis) for v in offsets]
+        if max(lengths) < 2 or min(lengths) < -.35 or max(abs(cross(v, axis)) for v in offsets) > .75:
+            continue
+        end_points = [p for p, t in zip(path, lengths) if t >= max(lengths)-.42]
+        if len(end_points) < 3:
+            continue
+        end = tuple((min(values)+max(values))/2 for values in zip(*end_points))
+        yield start, end
+
+
+def joins_tube_strokes(strokes, point, direction):
+    sides = set()
+    for stroke in strokes:
+        for start, end in (stroke, stroke[::-1]):
+            if math.dist(point, start) > .28:
+                continue
+            axis = unit(subtract(end, start))
+            alignment = dot(axis, direction)
+            if abs(alignment) > .99:
+                sides.add(alignment > 0)
+    return len(sides) == 2
+
+
+def bar_points(plot, direction, hits, *, radius=6):
+    bars = []
+    for path in plot.paths:
+        if len(path) != 2 or not 3 <= (length := math.dist(*path)) <= 4.3:
+            continue
+        if abs(cross(subtract(path[1], path[0]), direction)) > length*.06:
+            continue
+        middle = interpolate(*path, .5)
+        if any(math.dist(middle, hit) < radius+2 for hit in hits):
+            bars.append((middle, length))
+    points = {}
+    for index, (a, length) in enumerate(bars):
+        for b, other in bars[index+1:]:
+            if abs(length-other) > .15 or not 3.7 <= math.dist(a, b) <= 4.3:
+                continue
+            if abs(cross(subtract(b, a), direction)) < 2.5:
+                continue
+            point = interpolate(a, b, .5)
+            if any(math.dist(point, hit) <= radius for hit in hits):
+                points[point_key(point)] = point
+    return [p for p in points.values() if axis_evidence(plot, p, direction)]
+
+
+def has_separate_callouts(plot, point):
+    """A support cluster can use several arrow leaders at the same plate port."""
+    leaders = set()
+    for i, head in enumerate(plot.paths[:-1]):
+        if len(head) != 3 or math.dist(head[1], point) > .2:
+            continue
+        tail = plot.paths[i+1]
+        if len(tail) != 3 or math.dist(tail[0], point) > .2:
+            continue
+        delta = subtract(tail[1], tail[0])
+        if not 4 <= math.hypot(*delta) < 70 or abs(tail[1][1]-tail[2][1]) > .1:
+            continue
+        axis = unit(delta)
+        offsets = [subtract(p, head[1]) for p in (head[0], head[2])]
+        if all(1 < dot(v, axis) < 3 and abs(cross(v, axis)) < .8 for v in offsets):
+            leaders.add(point_key(tail[-1], 1))
+    return len(leaders) >= 2

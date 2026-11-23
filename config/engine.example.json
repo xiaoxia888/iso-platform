@@ -1,0 +1,8 @@
+{
+  "install": "E:/program_files/AVEVA/Plant/PDMS12.1.SP4",
+  "project": "SAM",
+  "user": "SYSTEM",
+  "mdb": "/SAMPLE",
+  "options": "",
+  "timeout_seconds": 180
+}

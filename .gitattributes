@@ -1,0 +1,4 @@
+# Preserve native drawing and model fixture bytes across checkouts.
+*.[iI][dD][fF] -text
+*.[pP][lL][tT] -text
+*.[hH][iI][tT] -text

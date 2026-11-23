@@ -1,0 +1,49 @@
+.scope-workspace { min-width:0; min-height:0; display:flex; flex-direction:column; gap:8px; }
+.scope-toolbar { padding:10px 12px; display:flex; flex-direction:column; flex-shrink:0; gap:8px; }
+.scope-heading { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:13px; }
+.scope-heading>strong { max-width:450px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.scope-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.scope-progress { font-size:11px; color:var(--muted-foreground); display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+.scope-progress>[data-slot=progress] { max-width:200px; height:5px; flex:1; }
+.scope-progress small { max-width:220px; }
+.scope-error { color:var(--destructive); }
+.scope-overview { display:flex; flex-direction:column; flex:1; min-height:0; gap:10px; padding:12px; }
+.scope-overview-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.scope-overview-tools>input { max-width:260px; margin-left:auto; }
+.scope-table { flex:1; min-height:0; overflow:auto; }
+.scope-table table { min-width:720px; }
+.scope-table th { position:sticky; top:0; background:var(--muted); }
+.scope-table td { font-size:12px; max-width:260px; overflow:hidden; text-overflow:ellipsis; }
+.scope-table td.scope-reason { white-space:normal; overflow-wrap:anywhere; }
+.scope-table tr[data-selected=true] { background:var(--accent); }
+.scope-workspace>.job-panel { flex:1; min-height:0; }
+.scope-detail-status { flex-shrink:0; }
+.scope-detail-status>[data-slot=toggle-group] { flex-wrap:wrap; }
+.pipeline-state { display:inline-flex; align-items:center; color:var(--muted-foreground); flex-shrink:0; }
+.pipeline-state svg { width:13px; height:13px; }
+.pipeline-state[data-state=ok],.tree-health-legend>[data-state=ok] { color:var(--success); }
+.pipeline-state[data-state=review],.tree-health-legend>[data-state=review] { color:var(--warning); }
+.pipeline-state[data-state=error],.tree-health-legend>[data-state=error] { color:var(--destructive); }
+.tree-health-legend { display:flex; flex-wrap:wrap; font-size:10px; color:var(--muted-foreground); gap:8px; padding:0 5px; }
+.tree-node-button .tree-node-count { margin-left:0; font-size:10px; }
+.tree-node-count[data-issues=true] { color:var(--destructive); font-weight:600; }
+.tree-node>[data-slot=checkbox] { flex-shrink:0; }
+.import-progress { display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--muted-foreground); }
+.import-progress>[data-slot=progress] { height:6px; }
+.material-error-dialog { width:min(1100px,calc(100vw - 32px)); max-width:calc(100vw - 32px); max-height:calc(100dvh - 32px); display:flex; flex-direction:column; overflow:hidden; }
+.material-error-dialog .scope-table { min-height:100px; }
+.material-error-dialog th:nth-child(3) { min-width:230px; }
+.scope-table-import-dialog { width:min(880px,calc(100vw - 32px)); max-width:calc(100vw - 32px); max-height:calc(100dvh - 32px); display:flex; flex-direction:column; overflow:auto; }
+.scope-table-import-dialog .scope-table { min-height:100px; max-height:260px; flex:none; }
+.scope-table-import-dialog .scope-table table { min-width:560px; }
+.scope-import-errors { max-height:130px; overflow:auto; }
+.scope-progress-dialog { grid-template-columns:minmax(0,1fr); max-height:calc(100dvh - 2rem); overflow-y:auto; overflow-wrap:anywhere; }
+.scope-operation-progress { display:flex; flex-direction:column; gap:12px; }
+.scope-delete-preview { display:flex; flex-direction:column; gap:8px; }
+.scope-delete-preview ul { max-height:200px; overflow:auto; color:var(--muted-foreground); }
+@media(min-width:761px) and (max-height:800px) {
+  .scope-workspace>.job-panel { padding:10px; gap:6px; }
+  .scope-workspace .weld-table-scroll td { height:30px; }
+  .scope-workspace .weld-table-scroll th { height:32px; }
+}
+@media(max-width:760px) { .scope-workspace { min-height:600px; }.scope-actions { gap:5px; }.scope-heading>strong { max-width:240px; }.scope-overview { min-height:380px; }.scope-overview-tools>input { margin-left:0;max-width:none; }.scope-overview-tools>[data-slot=toggle-group] { flex-wrap:wrap; }.scope-workspace>.job-panel { min-height:650px; } }

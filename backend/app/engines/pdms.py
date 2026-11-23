@@ -1,0 +1,135 @@
+"""Native IDF -> paired PLT/HIT, preserving the supplied transfer options."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import time
+
+from app.domain.models import InputError
+from app.engines.batch import copy_redacted_output, run_batch
+from app.engines.e3d import prepare_ascii_transfer
+from app.engines.localized_text import normalize_pdf_pages, restore_unicode
+from app.engines.templates import apply_template
+from app.engines.pipe_cuts import embed_pipe_cuts, restore_original_ids
+from app.engines.idf_format import arrange_pipe_start_supports, normalize_transfer_fields
+from app.engines.diagnostics import native_diagnostics
+from app.engines.component_locators import component_locators
+from app.parsers.idf import parse_idf
+from app.parsers.text import decode_text
+from app.services.bundles import pair_sheets
+
+
+def validate_settings(settings):
+    if os.name != 'nt':
+        raise InputError('IDF 还原引擎需要 Windows；配套文件模式不依赖 PDMS。')
+    install = Path(settings.get('install', '')).resolve()
+    if not (install/'pdms.bat').is_file():
+        raise InputError('PDMS 安装目录中找不到 pdms.bat。')
+    for key in ('project', 'user'):
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', settings.get(key, '')):
+            raise InputError(f'PDMS {key} 格式无效。')
+    if not re.fullmatch(r'/?[A-Za-z0-9_/-]+', settings.get('mdb', '')):
+        raise InputError('PDMS MDB 格式无效。')
+    options = Path(settings.get('options') or install.parent/'Data12.1.SP4/pdmsui/DFLTS/std/basic.met')
+    if not options.is_file():
+        raise InputError('找不到 ISODRAFT 出图配置，请指定 options 文件。')
+    for path in (install, options):
+        if not str(path).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(path)):
+            raise InputError('PDMS 引擎路径必须使用不含宏特殊字符的英文路径。')
+    return install, options
+
+
+def replace_text_record(lines, code, text):
+    value = text.encode('ascii')
+    chunks = [value[index:index+13] for index in range(0, len(value), 13)] or [b'']
+    replacement = [f'{code:5d} '.encode()+chunks[0], *[b'   -1 '+chunk for chunk in chunks[1:]]]
+    start = next((index for index, line in enumerate(lines[10:], 10) if line[:5].strip() == str(code).encode()), None)
+    if start is None:
+        raise InputError(f'源 IDF 缺少引擎资源记录 {code}，当前不能安全重定向。')
+    end = start+1
+    while end < len(lines) and lines[end][:5].strip() == b'-1':
+        end += 1
+    lines[start:end] = replacement
+
+
+def prepare_transfer(data, install, directory, audit=None, welds=(), template_id='source'):
+    if not str(directory).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(directory)):
+        raise InputError('PDMS 临时目录必须使用英文路径，请设置 PDMS_ISO_ENGINE_ROOT。')
+    data, model, translated, cuts = embed_pipe_cuts(data, parse_idf(data), welds)
+    data = normalize_transfer_fields(data, model)
+    (directory/'drawing-model.idf').write_bytes(data)
+    data, adaptation = prepare_ascii_transfer(data, model, translated,
+                         ensure_weld_locators=bool(translated))
+    data, component_audit = component_locators(data, model, cuts.get('_component_origins'))
+    adaptation.update(component_audit)
+    restore_original_ids(adaptation, cuts)
+    for cut in cuts['embedded_cuts']:
+        adaptation.setdefault('weld_references', {})[cut['weld_id']] = cut['reference']
+    data, template_audit = apply_template(data, template_id)
+    if audit is not None:
+        audit.update(adaptation)
+        audit.update(template_audit)
+    transfer_model = parse_idf(data)
+    lines = arrange_pipe_start_supports(data.removeprefix(b'\xef\xbb\xbf').splitlines(), transfer_model)
+    # PROCESS TRANSFERFILE restores the file's output switches, overriding the
+    # macro's FILE/HYPERPLANT commands. CHECK exports can have both disabled.
+    # Keep layout and units, but always request the paired protocol we consume.
+    effective_options = transfer_model.options.copy()
+    effective_options[70], effective_options[73] = 17, 1
+    lines[:10] = [''.join(f'{value:8d}' for value in effective_options[i:i+14]).encode('ascii') for i in range(0, 140, 14)]
+    if audit is not None:
+        audit.update(effective_options=effective_options)
+    resources = {-102: directory/'drawing', -103: install/'isdsymbol.txt',
+                 -105: directory/'messages.txt', -119: install/'f0890111901'}
+    for code, path in resources.items():
+        use_truetype = bool(adaptation.get('localized_protocol'))
+        replace_text_record(lines, code, '/Arial Unicode MS' if code == -119 and use_truetype else '/'+path.as_posix())
+    destination = directory/'transfer.idf'
+    destination.write_bytes(b'\r\n'.join(lines)+b'\r\n')
+    return destination
+
+
+def transfer_failure_message(data, log):
+    if '(33:485)' in log:
+        try:
+            exporter = parse_idf(data).exporter
+        except InputError:
+            exporter = ''
+        if exporter.startswith('AVEVA E3D'):
+            return ('PDMS 未能读取转换后的 E3D IDF，请检查引擎日志中的格式错误。'
+                    '已有 PLT／HIT 时也可使用配套文件模式。')
+    return 'PDMS 未确认目标管线成功出图，请查看脱敏引擎日志。'
+
+
+def restore_idf(data, pipeline, settings, password, directory, progress=lambda *_: None, welds=(), template_id='source'):
+    install, options = validate_settings(settings)
+    directory.mkdir(parents=True, exist_ok=False)
+    scratch = directory/'scratch'
+    adaptation = {}
+    transfer = prepare_transfer(data, install, directory, adaptation, welds, template_id)
+    macro = directory/'render.mac'
+    macro.write_text(f'$M "{options.as_posix()}"\n'
+                     f'FILE AND DXF PDF "{(directory/"drawing").as_posix()}" SINGLE\n'
+                     'HYPERPLANT ON\n'
+                     f'PROCESS TRANSFERFILE "{transfer.as_posix()}"\nFINISH\n', encoding='ascii')
+    started = time.monotonic()
+    exit_code, _ = run_batch(install, 'IsoDraft', settings, password, macro, directory, progress)
+    text = (directory/'engine.log').read_text(encoding='utf-8')
+    for message_file in (directory/'messages.txt', scratch/'mess'):
+        if message_file.exists():
+            message = decode_text(message_file.read_bytes()).replace(password, '[REDACTED]')
+            text += '\n'+message
+            with (directory/'engine.log').open('a', encoding='utf-8') as stream:
+                stream.write('\n--- '+message_file.name+' ---\n'+message)
+    if exit_code or 'Plotted' not in text or pipeline not in text:
+        raise InputError(transfer_failure_message(data, text))
+    warnings = native_diagnostics(text)
+    normalize_pdf_pages(directory)
+    if adaptation.get('localized_labels'):
+        adaptation['localized_occurrences'] = restore_unicode(directory, adaptation['localized_labels'])
+    sheets = pair_sheets(directory, pipeline)
+    if not any(sheet.hits for sheet in sheets):
+        raise InputError('PDMS 未生成有效 HIT 定位记录；请使用启用 HYPERPLANT 的原生 IDF。')
+    return sheets, {'seconds': round(time.monotonic()-started, 3), 'pages': len(sheets),
+                    'engine': 'PDMS ISODRAFT', 'input_options': 'layout and bore units preserved; paired output enabled', 'warnings': warnings, **adaptation}

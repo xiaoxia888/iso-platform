@@ -1,0 +1,114 @@
+.management-page { height:100%; min-height:0; display:flex; flex:1; flex-direction:column; gap:12px; }
+.management-page>.page-heading { flex-shrink:0; margin:0; }
+.listing-panel { display:flex; flex-direction:column; gap:12px; flex:1; min-height:0; padding:14px; }
+.listing-toolbar { display:flex; align-items:center; gap:12px; flex-wrap:wrap; flex-shrink:0; }
+.listing-toolbar>input { width:320px; max-width:100%; flex:1; min-width:170px; }
+.listing-toolbar>[data-slot=native-select-wrapper] { width:auto; min-width:140px; }
+.listing-toolbar>.muted-note { margin-left:auto; }
+.paged-library { flex:1; min-height:0; display:flex; flex-direction:column; }
+.library-tabs { display:flex; flex:1; min-height:0; flex-direction:column; }
+.library-tabs>[data-slot=tabs-list] { flex-shrink:0; }
+.library-tab-content { flex:1; min-height:0; overflow:hidden; display:flex; }
+.library-tab-content .management-content { flex:1; min-height:0; gap:12px; padding-top:12px; }
+.paged-table { border:1px solid var(--border); border-radius:7px; flex:1; min-height:0; overflow:hidden; }
+.paged-table>[data-slot=table-container] { height:100%; overflow:auto; }
+.paged-table table { min-width:760px; }
+.paged-table thead { position:sticky; top:0; background:var(--muted); z-index:1; }
+.paged-table th { white-space:nowrap; height:40px; }
+.paged-table td { height:43px; max-width:340px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:13px; }
+.paged-table td .cell-description { margin-top:2px; line-height:1.4; }
+.table-message { text-align:center; height:120px !important; color:var(--muted-foreground); }
+.table-message>span { display:inline-flex; gap:8px; align-items:center; }
+.project-name-cell { min-width:180px; }
+.project-name-cell>[data-slot=badge] { margin-top:4px; }
+.project-name-cell .cell-description { max-width:250px; }
+.row-actions { display:flex; align-items:center; gap:4px; }
+.row-actions button { flex-shrink:0; }
+.page-controls { display:flex; flex-shrink:0; justify-content:space-between; align-items:center; gap:12px; font-size:12px; color:var(--muted-foreground); padding-top:4px; }
+.page-control-actions { display:flex; align-items:center; gap:8px; }
+.page-control-actions>[data-slot=native-select-wrapper] { width:110px; }
+.page-number { min-width:48px; text-align:center; font-variant-numeric:tabular-nums; }
+.native-explanation { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 10px; background:var(--muted); border-radius:6px; font-size:12px; color:var(--muted-foreground); flex-shrink:0; }
+.native-explanation>button { flex-shrink:0; }
+.compact-heading { flex-shrink:0; }
+.compact-heading h2 { font-size:16px; }
+.compact-heading p { font-size:12px; margin:3px 0 0; }
+.native-record-table table { table-layout:fixed; min-width:880px; }
+.native-record-table th:nth-child(1) { width:34px; }
+.native-record-table th:nth-child(2) { width:185px; }
+.native-record-table th:nth-child(3) { width:auto; }
+.native-record-table th:nth-child(4) { width:105px; }
+.native-record-table th:nth-child(5) { width:118px; }
+.native-record-table th:nth-child(6) { width:130px; }
+.native-record-table td { height:38px; padding-top:2px; padding-bottom:2px; font-size:12px; }
+.native-record-table td strong { line-height:16px; }
+.native-record-table .cell-description { font-size:10px; line-height:12px; }
+.native-description>span,.native-record-table .cell-description { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+.selection-cell { width:34px; }
+.muted-note { font-size:12px; color:var(--muted-foreground); line-height:1.5; margin:0; }
+.configuration-dialog { width:880px; max-width:calc(100vw - 40px); height:650px; max-height:calc(100dvh - 56px); display:flex; flex-direction:column; gap:16px; overflow:hidden; }
+.configuration-dialog>[data-slot=dialog-header] { flex-shrink:0; padding-right:28px; }
+.configuration-form { display:flex; flex-direction:column; gap:16px; min-height:0; flex:1; }
+.configuration-tabs { display:flex; flex-direction:column; flex:1; min-height:0; }
+.configuration-tabs>[data-slot=tabs-list] { flex-shrink:0; margin-bottom:16px; }
+.configuration-body { flex:1; min-height:0; overflow:auto; padding:0 4px 8px 0; display:flex; flex-direction:column; gap:18px; }
+.configuration-body>[data-slot=field-group] { gap:20px; }
+.configuration-dialog [data-slot=dialog-footer] { flex-shrink:0; }
+.rule-sections { gap:16px !important; }
+.rule-sections>[data-slot=field-set] { gap:10px; }
+.rule-sections>[data-slot]+[data-slot] { border-top:1px solid var(--border); padding-top:12px; }
+.rule-sections [data-slot=field-legend] { margin:0 0 8px; font-size:14px; }
+.rule-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px 12px !important; align-items:start; }
+.rule-grid-diameter { grid-template-columns:repeat(5,minmax(0,1fr)); }
+.rule-grid .rule-select { width:100%; }
+.rule-weld-workflow { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:20px !important; align-items:start; }
+.rule-weld-workflow>[data-slot=field-set] { min-width:0; gap:8px; }
+.rule-grid-recognition { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.rule-grid-numbering { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.rule-mark-panels { display:grid; grid-template-columns:minmax(0,2.2fr) minmax(0,1fr); gap:12px; }
+.rule-mark-panel { min-width:0; border:1px solid var(--border); border-radius:8px; padding:10px 12px 12px; }
+.rule-mark-header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
+.rule-mark-header h3 { margin:0; font-size:13px; font-weight:600; }
+.rule-mark-header>[data-slot=field] { flex:0 0 96px; }
+.rule-mark-header .rule-select { width:100%; }
+.rule-type-mark-grid,.rule-classification-mark-grid { display:grid; gap:8px 10px !important; }
+.rule-type-mark-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.rule-classification-mark-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.rule-number-preview { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; min-width:0; font-size:12px; }
+.rule-number-preview>[data-slot=field] { width:126px; }
+.rule-number-preview .rule-select { width:100%; }
+.rule-number-examples { display:flex; flex-wrap:wrap; gap:6px 12px; min-width:0; }
+.rule-number-examples>span { display:flex; align-items:center; gap:6px; min-width:0; }
+.rule-number-examples [data-slot=badge] { white-space:normal; overflow-wrap:anywhere; height:auto; min-height:20px; min-width:0; flex-shrink:1; }
+.rule-options>summary { color:var(--muted-foreground); cursor:pointer; width:fit-content; font-size:12px; padding:3px 0; }
+.rule-options[open]>summary { color:var(--foreground); margin-bottom:10px; }
+.rule-options>[data-slot=field-description] { margin-top:10px; }
+.rule-sections [data-slot=field-description] { font-size:12px; line-height:1.4; }
+.rule-sections [data-slot=field-label] { font-size:13px; }
+.rule-sections [data-slot=field] { gap:6px; }
+@media (max-width:760px) {
+  .configuration-tabs>[data-slot=tabs-list] { display:grid; grid-template-columns:repeat(auto-fit,minmax(94px,1fr)); height:auto; width:100%; gap:6px 2px; }
+  .configuration-tabs [data-slot=tabs-trigger] { height:30px; padding-inline:4px; font-size:12px; }
+  .rule-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .rule-weld-workflow { grid-template-columns:minmax(0,1fr); gap:12px !important; }
+  .rule-grid [data-slot=native-select] { padding-inline:8px 24px; font-size:12px; }
+  .rule-mark-panels { grid-template-columns:minmax(0,1fr); }
+  .rule-classification-mark-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:430px) { .rule-type-mark-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.template-preview { display:flex; min-height:230px; border:1px solid var(--border); border-radius:4px; margin:4px 2px; color:var(--muted-foreground); font-size:13px; }
+.template-preview-materials { display:flex; align-items:center; justify-content:center; width:28%; border-right:1px solid var(--border); background:var(--muted); }
+.template-preview-drawing { flex:1; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:12px; }
+.record-detail-dialog,.record-help-dialog { width:700px; max-width:calc(100vw - 40px); max-height:calc(100dvh - 56px); display:flex; flex-direction:column; overflow:hidden; }
+.record-detail-body { display:flex; flex-direction:column; gap:18px; overflow:auto; min-height:0; }
+.record-facts { display:flex; flex-direction:column; gap:12px; }
+.record-facts>div { display:grid; grid-template-columns:105px minmax(0,1fr); gap:12px; }
+.record-facts dt { color:var(--muted-foreground); font-size:12px; }
+.record-facts dd { margin:0; overflow-wrap:anywhere; font-size:13px; }
+.help-prose { display:flex; flex-direction:column; gap:14px; overflow:auto; }
+.dimension-dialog { width:480px; max-width:calc(100vw - 32px); }
+.delete-project-dialog { width:560px; max-width:calc(100vw - 32px); }
+.dimension-dialog form { display:flex; flex-direction:column; gap:20px; }
+@media (max-width:1100px) { .management-page .page-heading { align-items:center; } .management-page h1 { font-size:22px; } .management-page .page-heading p { font-size:13px; } }
+@media (max-width:760px) { .management-page { height:auto; min-height:calc(100dvh - 180px); gap:16px; } .paged-table { height:320px; min-height:320px; flex:none; } .management-page>.page-heading { flex-wrap:wrap; gap:12px; } .management-page>.page-heading>.action-row { width:auto; } .management-page .listing-panel { padding:12px; } .page-controls { flex-wrap:wrap; gap:8px; } .page-control-actions { margin-left:auto; flex-wrap:wrap; } .native-explanation { align-items:flex-start; } .native-explanation>span { max-width:65%; } .compact-heading { gap:8px; } .compact-heading>button { width:auto; } .configuration-dialog { width:calc(100vw - 24px); max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); } .listing-toolbar>input { width:100%; } .record-detail-dialog,.record-help-dialog { max-width:calc(100vw - 24px); } }
+@media (max-height:800px) and (min-width:761px) { .management-page { min-height:0; gap:12px; } .management-page .page-heading h1 { font-size:22px; } .library-panel { padding:14px; } .library-tab-content .management-content { gap:9px; } .native-explanation { padding:2px 8px; } .native-record-table td { height:32px; } .native-record-table th { height:34px; } .native-record-table .cell-description { display:none; } .compact-heading p { max-width:560px; } }

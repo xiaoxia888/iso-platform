@@ -1,0 +1,16 @@
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+/data/
+/output/
+/tmp/
+/tmp-*/
+/tmp-*.txt
+*.log
+*.tsbuildinfo
+playwright-report/
+test-results/

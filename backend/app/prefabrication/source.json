@@ -1,0 +1,237 @@
+{
+  "version": "260818",
+  "sha256": "f70a841ef04c21f26df2a51d50012298ff055cfb7a4945c243cbf67c93f1ee90",
+  "rules": [
+    {
+      "rule": "S-F000",
+      "source_lines": [
+        540,
+        563
+      ]
+    },
+    {
+      "rule": "S-F001",
+      "source_lines": [
+        564,
+        587
+      ]
+    },
+    {
+      "rule": "S-F002",
+      "source_lines": [
+        588,
+        613
+      ]
+    },
+    {
+      "rule": "S-F005",
+      "source_lines": [
+        614,
+        645
+      ]
+    },
+    {
+      "rule": "S-F006",
+      "source_lines": [
+        646,
+        715
+      ]
+    },
+    {
+      "rule": "S-F007",
+      "source_lines": [
+        716,
+        747
+      ]
+    },
+    {
+      "rule": "S-F008",
+      "source_lines": [
+        748,
+        776
+      ]
+    },
+    {
+      "rule": "S-F009",
+      "source_lines": [
+        777,
+        815
+      ]
+    },
+    {
+      "rule": "S-F010",
+      "source_lines": [
+        816,
+        886
+      ]
+    },
+    {
+      "rule": "S-F011",
+      "source_lines": [
+        887,
+        946
+      ]
+    },
+    {
+      "rule": "S-F013",
+      "source_lines": [
+        947,
+        1077
+      ]
+    },
+    {
+      "rule": "S-F018",
+      "source_lines": [
+        1078,
+        1427
+      ]
+    },
+    {
+      "rule": "S-F014",
+      "source_lines": [
+        1428,
+        1570
+      ]
+    },
+    {
+      "rule": "S-F016",
+      "source_lines": [
+        1571,
+        1665
+      ]
+    },
+    {
+      "rule": "S-F003",
+      "source_lines": [
+        1666,
+        1867
+      ]
+    },
+    {
+      "rule": "S-F004",
+      "source_lines": [
+        1868,
+        2211
+      ]
+    },
+    {
+      "rule": "S-F010-2",
+      "source_lines": [
+        2212,
+        2284
+      ]
+    },
+    {
+      "rule": "S-F015",
+      "source_lines": [
+        2285,
+        2393
+      ]
+    },
+    {
+      "rule": "S-F012",
+      "source_lines": [
+        2394,
+        2462
+      ]
+    },
+    {
+      "rule": "S-F017",
+      "source_lines": [
+        2463,
+        2534
+      ]
+    },
+    {
+      "rule": "S-F019",
+      "source_lines": [
+        2535,
+        2570
+      ]
+    },
+    {
+      "rule": "S-F020",
+      "source_lines": [
+        2571,
+        2840
+      ]
+    },
+    {
+      "rule": "S-F021",
+      "source_lines": [
+        2841,
+        2914
+      ]
+    },
+    {
+      "rule": "S-F021-1",
+      "source_lines": [
+        2915,
+        2964
+      ]
+    },
+    {
+      "rule": "S-F022",
+      "source_lines": [
+        2965,
+        3044
+      ]
+    },
+    {
+      "rule": "S-F023",
+      "source_lines": [
+        3045,
+        3142
+      ]
+    },
+    {
+      "rule": "S-F024",
+      "source_lines": [
+        3143,
+        3263
+      ]
+    },
+    {
+      "rule": "S-F025",
+      "source_lines": [
+        3264,
+        3445
+      ]
+    },
+    {
+      "rule": "S-F033",
+      "source_lines": [
+        3446,
+        3581
+      ]
+    },
+    {
+      "rule": "S-F030",
+      "source_lines": [
+        3582,
+        3702
+      ]
+    },
+    {
+      "rule": "S-F031",
+      "source_lines": [
+        3703,
+        4271
+      ]
+    },
+    {
+      "rule": "S-F036",
+      "source_lines": [
+        4272,
+        4302
+      ]
+    }
+  ],
+  "disabled": [
+    "S-F004-1",
+    "S-F010-1",
+    "S-F029",
+    "S-F034",
+    "S-F035"
+  ]
+}

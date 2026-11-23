@@ -1,0 +1,242 @@
+[
+  {
+    "weld_id": "6d4bcd663877d8c13c50",
+    "number": "1",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 269.1,
+      "y_mm": 295.6,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_6d4bcd663877d8c13c50"
+      ]
+    },
+    "kind": "bw"
+  },
+  {
+    "weld_id": "f175bcec9f0cac397017",
+    "number": "2",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 435.2,
+      "y_mm": 389.4,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_f175bcec9f0cac397017"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "ef3dc036c8393d974ff1",
+    "number": "3",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 443.0,
+      "y_mm": 384.9,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_ef3dc036c8393d974ff1"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "ecdc38ac927722c6b055",
+    "number": "4",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 443.0,
+      "y_mm": 320.5,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_ecdc38ac927722c6b055"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "477f04e5e982460edab2",
+    "number": "5",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 435.2,
+      "y_mm": 316.0,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_477f04e5e982460edab2"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "16b2ebd1f62663ad10bd",
+    "number": "6",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 417.8,
+      "y_mm": 326.0,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_16b2ebd1f62663ad10bd"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "eef3fa642ea4b428c289",
+    "number": "7",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 410.0,
+      "y_mm": 321.5,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_eef3fa642ea4b428c289"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "61b70b32b9417499db72",
+    "number": "8",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 410.0,
+      "y_mm": 143.2,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_61b70b32b9417499db72"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "a144fb64d7c3f732e1a8",
+    "number": "9",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 417.8,
+      "y_mm": 138.7,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_a144fb64d7c3f732e1a8"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "bf411a38c01dea42eee6",
+    "number": "10",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 456.6,
+      "y_mm": 161.1,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_bf411a38c01dea42eee6"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "7205fc8972f8931e230a",
+    "number": "11",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 464.4,
+      "y_mm": 156.6,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_7205fc8972f8931e230a"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "5600f2f0f37b75acfbc0",
+    "number": "12",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 464.4,
+      "y_mm": 58.0,
+      "method": "native-weld-point-HIT",
+      "references": [
+        "WELD_5600f2f0f37b75acfbc0"
+      ]
+    },
+    "kind": "sw"
+  },
+  {
+    "weld_id": "component:385126ee4323889738ec",
+    "number": "V1",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 464.4,
+      "y_mm": 52.0,
+      "method": "native-component-HIT",
+      "references": [
+        "COMPONENT_186eaf22df24c6cd42af"
+      ]
+    },
+    "kind": "VBFL"
+  },
+  {
+    "weld_id": "component:0094c0c250e47d6b31e0",
+    "number": "FL1",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 464.4,
+      "y_mm": 56.0,
+      "method": "native-component-HIT",
+      "references": [
+        "COMPONENT_c854fe2b4de2879db4d2"
+      ]
+    },
+    "kind": "NONE"
+  },
+  {
+    "weld_id": "component:4ab53d9658c76acd7def",
+    "number": "FL2",
+    "classification": "unknown",
+    "location_status": "located",
+    "location": {
+      "page": 1,
+      "x_mm": 464.4,
+      "y_mm": 48.0,
+      "method": "native-component-HIT",
+      "references": [
+        "COMPONENT_9b15bdb145d7e32ea320"
+      ]
+    },
+    "kind": "NONE"
+  }
+]

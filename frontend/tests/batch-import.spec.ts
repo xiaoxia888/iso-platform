@@ -1,0 +1,38 @@
+import {test,expect} from '@playwright/test'
+import path from 'node:path'
+import {isolatedProject} from './helpers'
+
+test('paired batch import filters system files and reports per-pipeline results',async({page,request},testInfo)=>{
+  await isolatedProject(page,request)
+  await page.setViewportSize({width:1366,height:768})
+  await page.goto('/')
+  await page.getByRole('button',{name:'导入 IDF',exact:true}).first().click()
+  const dialog=page.getByRole('dialog')
+  await dialog.getByRole('radio',{name:'IDF + PLT + HIT',exact:true}).click()
+  const fixture=path.resolve('../examples/100-B-2')
+  const fs=await import('node:fs/promises')
+  const names=(await fs.readdir(fixture)).filter(name=>/\.(idf|plt|hit)$/i.test(name))
+  const idfName=names.find(name=>/\.idf$/i.test(name))!
+  const payloads=await Promise.all(names.map(async name=>({name,mimeType:'application/octet-stream',buffer:await fs.readFile(path.join(fixture,name))})))
+  const original=await fs.readFile(path.join(fixture,idfName))
+  payloads.push({name:'._ghost.IDF',mimeType:'application/octet-stream',buffer:Buffer.from('metadata')})
+  payloads.push({name:'MISSING.IDF',mimeType:'application/octet-stream',buffer:Buffer.from(original.toString('utf8').replaceAll('100-B-2','MISSING'))})
+  await page.getByLabel('源文件',{exact:true}).setInputFiles(payloads)
+  await expect(dialog.getByText(/本次包含 2 个 IDF/)).toBeVisible()
+  await expect(dialog.getByText(/已忽略 1 个系统辅助文件/)).toBeVisible()
+  const response=page.waitForResponse(response=>response.url().endsWith('/api/tasks')&&response.request().method()==='POST')
+  await dialog.getByRole('button',{name:'导入管线',exact:true}).click()
+  const result=await(await response).json()
+  expect(result.report.imported).toBe(1)
+  expect(result.report.failed).toBe(1)
+  const report=page.getByRole('dialog')
+  await expect(report.getByRole('heading',{name:'导入结果',exact:true})).toBeVisible()
+  await expect(report.getByText(/成功 1 条 · 失败 1 条/)).toBeVisible()
+  await expect(report.getByRole('link',{name:'下载失败清单'})).toBeVisible()
+  await page.screenshot({path:testInfo.outputPath('batch-import-result.png')})
+  await report.getByRole('button',{name:'完成',exact:true}).click()
+  await page.getByRole('button',{name:'源文件',exact:true}).click()
+  await expect(page.getByRole('heading',{name:'管线源文件',exact:true})).toBeVisible()
+  await expect(page.getByRole('link',{name:'下载文件组',exact:true})).toBeVisible()
+  await page.screenshot({path:testInfo.outputPath('source-file-group.png')})
+})

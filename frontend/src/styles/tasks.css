@@ -1,0 +1,83 @@
+.task-list-heading { display:flex; align-items:center; justify-content:space-between; flex-shrink:0; gap:4px; }
+.task-toolbar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-shrink:0; }
+.task-identity { display:flex; align-items:center; min-width:0; gap:6px; }
+.task-identity h2 { max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
+.task-toolbar .action-row { gap:6px; flex-shrink:0; }
+.pipeline-picker { display:flex; align-items:center; gap:8px; min-width:0; }
+.pipeline-picker>label { font-size:12px; color:var(--muted-foreground); white-space:nowrap; }
+.pipeline-picker>[data-slot=native-select-wrapper] { flex:1; min-width:0; }
+.pipeline-picker select { width:100%; min-width:0; }
+.job-panel { gap:6px; }
+.job-tabs,.weld-table-content { gap:6px; }
+.pipeline-list-dialog { width:1000px; max-width:calc(100vw - 32px); height:min(650px,calc(100dvh - 60px)); display:flex; flex-direction:column; overflow:hidden; }
+.pipeline-list-table { flex:1; min-height:0; overflow:hidden; border:1px solid var(--border); border-radius:6px; }
+.pipeline-list-table>[data-slot=table-container] { height:100%; overflow:auto; }
+.pipeline-list-table table { min-width:760px; }
+.pipeline-list-table thead { position:sticky; top:0; background:var(--muted); z-index:1; }
+.pipeline-list-table td { max-width:300px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
+.weld-editor-dialog { width:480px; max-width:calc(100vw - 32px); }
+.weld-editor-dialog form { display:flex; flex-direction:column; gap:20px; }
+.import-dialog { width:600px; max-width:calc(100vw - 24px); max-height:calc(100dvh - 32px); display:flex; flex-direction:column; overflow:hidden; gap:12px; }
+.import-dialog>[data-slot=dialog-header],.import-dialog>[data-slot=dialog-footer] { flex-shrink:0; }
+.import-dialog>[data-slot=dialog-header] { padding-right:28px; }
+.import-dialog-body { display:flex; flex-direction:column; gap:10px; min-height:0; overflow:auto; }
+.import-destination { display:flex; flex-wrap:wrap; gap:4px 12px; color:var(--muted-foreground); font-size:12px; }
+.import-dialog .upload-area { padding:12px; gap:8px; }
+.import-dialog [data-slot=field-group] { gap:12px; }
+.import-dialog .selected-files { max-height:145px; min-height:32px; flex-shrink:0; margin:0; }
+.import-file-summary { display:flex; align-items:center; gap:8px; justify-content:space-between; color:var(--muted-foreground); font-size:12px; }
+.import-more { align-self:flex-start; }
+.job-check-summary { display:flex; flex-shrink:0; align-items:center; gap:8px; min-height:28px; font-size:11px; color:var(--muted-foreground); }
+.job-check-statuses { display:flex; align-items:center; flex:1; min-width:0; gap:8px; overflow:auto; white-space:nowrap; }
+.job-check-statuses>* { flex-shrink:0; }
+.job-check-summary>button { flex-shrink:0; }
+.job-check-dialog { width:700px; max-width:calc(100vw - 24px); max-height:calc(100dvh - 40px); display:flex; flex-direction:column; overflow:hidden; }
+.job-check-details { display:flex; flex-direction:column; gap:12px; min-height:0; overflow:auto; }
+.job-check-details .prefabrication-summary { flex-direction:column; align-items:stretch; gap:8px; }
+.job-check-details [data-slot=alert-description] { overflow-wrap:anywhere; }
+@media (max-width:1260px) { .task-toolbar { flex-wrap:wrap; } .task-toolbar .action-row { margin-left:auto; } }
+@media (min-width:761px) and (max-width:900px) { .task-list { grid-template-columns:120px 160px minmax(0,1fr); } }
+@media (max-width:760px) { .task-toolbar { align-items:flex-start; flex-direction:column; } .task-toolbar .action-row { margin-left:0; flex-wrap:wrap; } .task-identity h2 { max-width:220px; } .pipeline-picker { width:100%; } .pipeline-picker select { max-width:100%; } .job-tabs { min-height:390px; } .task-list { grid-template-columns:120px minmax(0,1fr); } }
+.annotation-summary { display:flex; align-items:center; flex-wrap:wrap; gap:4px 14px; font-size:12px; color:var(--muted-foreground); flex-shrink:0; }
+.annotation-summary strong { color:var(--destructive); font-size:12px; }
+.annotation-issues { display:flex; flex:1; flex-direction:column; gap:10px; min-height:0; overflow:hidden; }
+.annotation-heading,.annotation-filters { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+.annotation-heading { flex-wrap:wrap; font-size:12px; color:var(--muted-foreground); }
+.annotation-heading>:last-child { margin-left:auto; }
+.annotation-filters>input { min-width:120px; flex:1; }
+.annotation-filters>[data-slot=native-select-wrapper] { width:160px; flex-shrink:0; }
+.annotation-table { flex:1; min-height:0; overflow:auto; }
+.annotation-table>[data-slot=table-container] { height:100%; }
+.annotation-reason { min-width:240px; max-width:420px; white-space:normal; }
+.weld-annotation { min-width:150px; max-width:230px; }
+.weld-annotation>div { display:flex; align-items:center; gap:6px; font-size:11px; }
+.weld-annotation>small { display:block; max-width:230px; overflow:hidden; text-overflow:ellipsis; font-size:10px; color:var(--muted-foreground); }
+tr[data-focused=true] { background:var(--accent); outline:1px solid var(--primary); outline-offset:-1px; }
+.weld-table-toolbar>[data-slot=native-select-wrapper] { width:170px; }
+@media(max-width:760px) { .annotation-filters { flex-wrap:wrap; } .annotation-filters>[data-slot=native-select-wrapper] { width:calc(50% - 4px); } .annotation-summary { gap:4px 8px; } .annotation-heading>:last-child { margin-left:0; } }
+.job-tabs-heading { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:4px; flex-shrink:0; }
+.job-tabs-heading>[data-slot=tabs-list] { height:32px; margin:0; flex-shrink:0; gap:12px; }
+
+.import-report-dialog,.source-files-dialog { width:min(1000px,calc(100vw - 32px)); max-width:calc(100vw - 32px); max-height:calc(100dvh - 32px); display:flex; flex-direction:column; overflow:hidden; }
+.import-result-table { min-height:0; overflow:auto; }
+.import-report-dialog .listing-toolbar { flex:none; }
+.import-report-dialog .page-controls { flex:none; flex-wrap:wrap; }
+.source-path { white-space:normal; overflow-wrap:anywhere; }
+.import-result-table table { table-layout:fixed; width:100%; }
+.import-report-dialog th:nth-child(1) { width:40%; }
+.import-report-dialog th:nth-child(2) { width:76px; }
+.source-files-dialog th:nth-child(1) { width:46%; }
+.source-files-dialog th:nth-child(2) { width:28%; }
+.source-files-dialog th:nth-child(3) { width:85px; }
+.source-files-dialog th:nth-child(4) { width:70px; }
+.job-context { column-gap:10px; }
+.job-configuration { flex:1 1 220px; min-width:140px; overflow:hidden; }
+.job-configuration button { max-width:140px; flex-shrink:1; }
+.job-configuration>span { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+@media(max-width:600px) {
+  .source-files-dialog th:nth-child(3),.source-files-dialog td:nth-child(3) { display:none; }
+  .source-files-dialog th:nth-child(1) { width:48%; }
+  .source-files-dialog th:nth-child(2) { width:32%; }
+  .source-files-dialog th:nth-child(4) { width:20%; }
+  .source-files-dialog .cell-description { white-space:normal; overflow-wrap:anywhere; }
+}

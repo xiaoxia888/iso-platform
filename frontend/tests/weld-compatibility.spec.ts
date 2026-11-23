@@ -1,0 +1,32 @@
+import { test, expect } from '@playwright/test'
+import { configureCurrentProject, isolatedProject } from './helpers'
+
+test('weld type marks share one panel and equal marks share the same counter',async ({page,request},info)=>{
+  await page.setViewportSize({width:1366,height:768})
+  const project=await isolatedProject(page,request)
+  await page.goto('/')
+  await configureCurrentProject(page)
+  const advanced=page.locator('details.rule-advanced')
+  await expect(advanced).not.toHaveAttribute('open','')
+  const typeMarks=page.getByRole('group',{name:'焊接类型标记',exact:true})
+  await expect(typeMarks.getByRole('textbox')).toHaveCount(8)
+  await expect(typeMarks.getByRole('combobox',{name:'焊接类型标记位置',exact:true})).toBeInViewport()
+  await expect(page.getByRole('combobox',{name:'编号顺序',exact:true})).toBeInViewport()
+  await page.getByLabel('承插口标记',{exact:true}).fill('C')
+  await page.getByLabel('螺纹口标记',{exact:true}).fill('C')
+  await page.getByLabel('支管口标记',{exact:true}).fill('D')
+  await page.getByLabel('开口焊标记',{exact:true}).fill('D')
+  await expect(typeMarks.getByLabel('平焊法兰焊口标记',{exact:true})).toHaveValue('C')
+  await page.getByLabel('接管座标记',{exact:true}).fill('D')
+  const saving=page.waitForResponse(response=>response.url().endsWith(`/api/profiles/${project.profile_id}`) && response.request().method()==='PUT')
+  await page.getByRole('button',{name:'保存配置',exact:true}).click()
+  const response=await saving
+  expect(response.ok()).toBe(true)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const saved=await response.json()
+  expect(saved.rules.prefixes.sw).toBe('C');expect(saved.rules.prefixes.scw).toBe('C')
+  expect(saved.rules.prefixes.olet).toBe('D');expect(saved.rules.prefixes.seton).toBe('D')
+  await configureCurrentProject(page)
+  await expect(page.getByLabel('流水号分组', { exact:true })).toHaveAttribute('title', '显示标记相同的焊口共用流水号，空标记也共用一组。')
+  await page.screenshot({path:info.outputPath('weld-prefix-groups.png'),animations:'disabled'})
+})
