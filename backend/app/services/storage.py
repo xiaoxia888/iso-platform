@@ -23,10 +23,13 @@ def timestamp():
 
 
 class Store:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, read_only=False):
         self.root = root.resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.read_only = read_only
         self.lock = RLock()
+        if read_only:
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
         with self.connection() as database:
             database.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, updated TEXT NOT NULL, payload TEXT NOT NULL)')
             database.execute(ENTITY_TABLE_SQL)
@@ -41,7 +44,9 @@ class Store:
     @contextmanager
     def connection(self, *, serial_stream=False):
         # A streaming iterator runs sequentially but may resume on another worker.
-        database = sqlite3.connect(self.root/'jobs.sqlite', timeout=15,check_same_thread=not serial_stream)
+        path = self.root/'jobs.sqlite'
+        database = sqlite3.connect(path.as_uri()+'?mode=ro' if self.read_only else path,
+                                   uri=self.read_only, timeout=15, check_same_thread=not serial_stream)
         database.row_factory = sqlite3.Row
         database.execute('PRAGMA foreign_keys=ON')
         try:

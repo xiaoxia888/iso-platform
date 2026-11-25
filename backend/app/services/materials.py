@@ -24,6 +24,8 @@ SIZES = [(6,'1/8',10.3),(8,'1/4',13.7),(10,'3/8',17.1),(15,'1/2',21.3),(20,'3/4'
 class Materials:
     def __init__(self, store):
         self.store, self.cached = store, None
+        if store.read_only:
+            return
         if not store.entity('meta', 'materials-seed-v1', {}).get('done'):
             for name, group, aliases, patterns in SEEDS:
                 if not any(normalize(row['name']) == normalize(name) for row in self.list()):

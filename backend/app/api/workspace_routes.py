@@ -106,6 +106,11 @@ def operation(key:str,request:Request):
     return service.public(service.get(key))
 
 
+@router.post('/operations/{key}/stop')
+def stop_operation(key:str,request:Request):
+    return request.app.state.workspace.stop(key)
+
+
 @router.get('/operations/{key}/files/{name}')
 def operation_file(key:str,name:str,request:Request):
     return FileResponse(request.app.state.workspace.artifact(key,name),filename=name)

@@ -108,7 +108,10 @@ export type PipelineHealth = {state:'ok'|'review'|'error'|'pending';label:string
 export type TreeHealth = {pipelines:Record<string,PipelineHealth>;sites:Record<string,{total:number;issues:number}>;zones:Record<string,{total:number;issues:number}>;since:string;import_report:ImportSummary|null}
 export type ScopePipeline = TreePipeline & {hierarchy?:{site_name:string;zone_name:string};health:PipelineHealth;error:string;segmentation?:{status:string;material_version?:number;issue_count?:number}}
 export type ScopePage = PageData<ScopePipeline> & {job_ids:string[];summary:{total:number;ok:number;review:number;error:number;pending:number}}
-export type ScopeOperation = {id:string;project_id:string;scope:TreeScope;action:'parse'|'draw'|'classify'|'segment'|'number'|'weld-number'|'locate-welds';object_type:string;status:string;updated_at:string;current_pipeline:string;phase?:string;phase_progress?:{step:number;steps:number;done:number;total:number};material_version?:number;error:string;progress:{done:number;total:number;success:number;failed:number};location_summary?:{found:number;remaining:number;skipped:number};artifacts:string[]}
+export type ScopeOperation = {id:string;project_id:string;scope:TreeScope;action:'parse'|'draw'|'classify'|'segment'|'number'|'weld-number'|'locate-welds';object_type:string;status:string;can_stop?:boolean;updated_at:string;current_pipeline:string;phase?:string;phase_progress?:{step:number;steps:number;done:number;total:number;offset?:number;pipelines?:number};material_version?:number;error:string;progress:{done:number;total:number;success:number;failed:number};location_summary?:{found:number;remaining:number;skipped:number};artifacts:string[]}
+export function scopeOperationActive(status?:string) {
+  return status==='queued'||status==='running'||status==='stopping'
+}
 export type ScopeDeletionPreview={scope:TreeScope;count:number;versions:Record<string,number>;sample:{name:string;zone:string}[]}
 export type ScopeTableKind='welds'|'support'|'valve'|'flange'
 export type ScopeTablePreview={id:string;kind:ScopeTableKind;filename:string;count:number;rows:{pipeline:string;zone:string;before:number;after:number}[];errors:{pipeline:string;reason:string}[];ignored_rows:number;unchanged_pipelines:number}

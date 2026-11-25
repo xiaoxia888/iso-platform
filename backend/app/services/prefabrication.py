@@ -53,7 +53,7 @@ def classify_job(service,job):
     return classify_jobs(service,[job])[0]
 
 
-def classify_jobs(service,jobs,*,on_invalid=None):
+def classify_jobs(service,jobs,*,on_invalid=None,progress=None):
     # Heavy numerical dependencies are loaded only when the user invokes S/F.
     from app.prefabrication.adapter import build_input
     from app.prefabrication.runner import run_rules
@@ -67,7 +67,9 @@ def classify_jobs(service,jobs,*,on_invalid=None):
     resolver = service.materials.resolver()
     dimensions = service.materials.dimensions()
     rows=[];locked={};slices=[]
-    for job in jobs:
+    for index,job in enumerate(jobs):
+        if progress:
+            progress('准备焊口数据',job['name'],done=index,total=len(jobs),step=1,steps=3)
         try:
             service.ensure_current_analysis(job)
             if job.get('table_errors'):raise InputError('导入焊口表尚未通过校验，请先修正后划分。')
@@ -80,7 +82,12 @@ def classify_jobs(service,jobs,*,on_invalid=None):
         locked.update({start+i:value for i,value in preserved.items()})
         slices.append((job,start,len(current),len(preserved)))
     if not slices:return []
-    result=run_rules(rows,settings,locked=locked)
+    pipeline=slices[0][0]['name'] if len(slices)==1 else ''
+    rule_progress=None
+    if progress:
+        def rule_progress(done,total):
+            progress('计算 S/F 规则',pipeline,done=done,total=total,step=2,steps=3)
+    result=run_rules(rows,settings,locked=locked,progress=rule_progress)
     if len(result.frame)!=len(rows) or not set(result.frame['焊点类型'])<={'S','F'}:
         raise InputError('预制算法返回的焊口数量或 S/F 类型无效，未写入分类。')
     traces=defaultdict(list)

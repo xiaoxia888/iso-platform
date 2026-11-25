@@ -42,6 +42,7 @@ export const api = {
     return request<ScopeOperation>('/workspace/operations',json('POST',{scope,action,object_type,enabled}))
   },
   scopeOperation:(id:string,signal?:AbortSignal)=>request<ScopeOperation>(`/workspace/operations/${id}`,{signal}),
+  stopScopeOperation:(id:string)=>request<ScopeOperation>(`/workspace/operations/${id}/stop`,{method:'POST',signal:AbortSignal.timeout(8000)}),
   currentScopeOperation:(projectId:string,signal?:AbortSignal)=>request<ScopeOperation|null>(`/workspace/operations/current?${new URLSearchParams({project_id:projectId})}`,{signal}),
   scopeOperationFile:(id:string,name:string)=>`/api/workspace/operations/${id}/files/${name}`,
   scopeMaterialErrors:(scope:TreeScope,search='',page=1,limit=10,signal?:AbortSignal)=>request<PageData<MaterialError>&{material_version:number}>('/workspace/material-errors',{...json('POST',{scope,search,page,limit}),signal}),

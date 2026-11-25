@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+import logging
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -124,8 +125,12 @@ def public_job(job, detail=True):
 
 
 class Jobs:
-    def __init__(self, root: Path, start_worker=True, *, initial_configuration=None):
-        self.store, self.queue, self.stopped = Store(root), Queue(), Event()
+    def __init__(self, root: Path, start_worker=True, *, initial_configuration=None, read_only=False):
+        self.store, self.queue, self.stopped = Store(root, read_only=read_only), Queue(), Event()
+        self.thread = None
+        if read_only:
+            self.projects, self.materials = Projects(self.store), Materials(self.store)
+            return
         if initial_configuration is not None:
             seed_configuration(self.store, initial_configuration)
         self.settings = Settings(self.store.root)
@@ -641,8 +646,36 @@ class Jobs:
                 elif action.startswith('task-') and self.task_executor:self.task_executor(job_id, action[5:])
                 elif action=='catalogue':self.execute_catalogue(job_id)
                 else:self.execute(job_id, action)
+            except Exception:
+                logging.getLogger(__name__).exception('后台任务处理异常：%s %s', action, job_id)
             finally:
                 self.queue.task_done()
+
+    def calculate_classifications(self, originals, *, isolate_failures=False, progress=None):
+        original_by_id = {row['id']:row for row in originals}
+        rejected = []
+
+        def reject(job,error):
+            job = original_by_id[job['id']]
+            message=f'管线 {job["name"]}：{error}'
+            job.update(status='failed',error=message)
+            event(job,message)
+            rejected.append(job)
+
+        copies = [deepcopy(row) for row in originals]
+        try:
+            completed=classify_jobs(self,copies,on_invalid=reject if isolate_failures else None,progress=progress)
+        except Exception as error:
+            message=str(error) if isinstance(error,(InputError,ValueError)) else f'预制划分未完成：{type(error).__name__}'
+            for row in originals:
+                row.update(status='failed',error=message)
+                event(row,message)
+            return originals
+        for row in completed:
+            report=row['prefabrication_result']
+            event(row,f'预制划分完成：S 口 {report["shop"]} 个、F 口 {report["field"]} 个，保留人工／导入分类 {report["manual"]} 个。')
+        results = {row['id']:row for row in [*completed,*rejected]}
+        return [results[row['id']] for row in originals]
 
     def classify_batch(self,job_ids,*,isolate_failures=False):
         originals=[self.store.get(key) for key in job_ids]
@@ -650,22 +683,7 @@ class Jobs:
             row['status']='classifying'
             event(row,'正在划分预制／安装口。')
         self.store.save_many(originals)
-        try:
-            rejected=[]
-            def reject(job,error):
-                message=f'管线 {job["name"]}：{error}'
-                job.update(status='failed',error=message);event(job,message);rejected.append(job)
-            completed=classify_jobs(self,[deepcopy(row) for row in originals],on_invalid=reject if isolate_failures else None)
-            for row in completed:
-                report=row['prefabrication_result']
-                event(row,f'预制划分完成：S 口 {report["shop"]} 个、F 口 {report["field"]} 个，保留人工／导入分类 {report["manual"]} 个。')
-            self.store.save_many([*completed,*rejected])
-        except Exception as error:
-            message=str(error) if isinstance(error,(InputError,ValueError)) else f'预制划分未完成：{type(error).__name__}'
-            for row in originals:
-                row.update(status='failed',error=message)
-                event(row,message)
-            self.store.save_many(originals)
+        self.store.save_many(self.calculate_classifications(originals,isolate_failures=isolate_failures))
 
     def execute(self, job_id, action):
         try:

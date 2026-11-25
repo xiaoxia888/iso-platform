@@ -46,8 +46,11 @@ class ProjectInput(BaseModel):
 class Projects:
     def __init__(self,store):
         self.store=store
-        migrate_profiles(store)
+        if not store.read_only:
+            migrate_profiles(store)
         self.profiles=DrawingProfiles(store)
+        if store.read_only:
+            return
         seeded = store.entity('meta', 'default-project-seeded', {}).get('done')
         if not seeded:
             if not store.entities('project') and (profile_id := self.profiles.default_id()):

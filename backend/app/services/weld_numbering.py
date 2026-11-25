@@ -47,6 +47,11 @@ def refresh_welds_for_numbering(service, job, model, resolver, rules, plan, sele
 
 
 def number_jobs(service, job_ids, progress=None):
+    service.store.save_many(calculate_numbered_jobs(service, job_ids, progress))
+    return [service.store.get(key) for key in job_ids]
+
+
+def calculate_numbered_jobs(service, job_ids, progress=None):
     entries, failed, updated = [], {}, {}
     resolver = service.materials.resolver()
     projects = {}
@@ -135,5 +140,4 @@ def number_jobs(service, job_ids, progress=None):
             updated.pop(peer)
             rejected.append(peer)
     report('保存焊口编号', 2, len(entries), len(entries))
-    service.store.save_many([*updated.values(), *failed.values()])
-    return [service.store.get(key) for key in job_ids]
+    return [updated.get(key) or failed[key] for key in job_ids]

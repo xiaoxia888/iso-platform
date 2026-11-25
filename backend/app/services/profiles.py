@@ -53,7 +53,7 @@ def normalized(row):
 class DrawingProfiles:
     def __init__(self,store):
         self.store=store
-        if not store.entities('drawing-profile'):
+        if not store.read_only and not store.entities('drawing-profile'):
             self.save(DrawingProfileInput(name='默认出图配置'),key='default')
 
     def list(self,include_deleted=False):

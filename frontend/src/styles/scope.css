@@ -4,7 +4,7 @@
 .scope-heading>strong { max-width:450px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .scope-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .scope-progress { font-size:11px; color:var(--muted-foreground); display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
-.scope-progress>[data-slot=progress] { max-width:200px; height:5px; flex:1; }
+.scope-progress>[data-slot=progress] { width:96px; height:6px; flex:0 0 96px; }
 .scope-progress small { max-width:220px; }
 .scope-error { color:var(--destructive); }
 .scope-overview { display:flex; flex-direction:column; flex:1; min-height:0; gap:10px; padding:12px; }
@@ -38,7 +38,11 @@
 .scope-table-import-dialog .scope-table table { min-width:560px; }
 .scope-import-errors { max-height:130px; overflow:auto; }
 .scope-progress-dialog { grid-template-columns:minmax(0,1fr); max-height:calc(100dvh - 2rem); overflow-y:auto; overflow-wrap:anywhere; }
-.scope-operation-progress { display:flex; flex-direction:column; gap:12px; }
+.scope-operation-progress { display:flex; flex-direction:column; gap:10px; }
+.scope-operation-progress>[data-slot=progress] { height:8px; }
+.scope-progress-count { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.scope-progress-count svg { color:var(--primary); }
+.scope-progress-pipeline { min-width:0; overflow-wrap:anywhere; }
 .scope-delete-preview { display:flex; flex-direction:column; gap:8px; }
 .scope-delete-preview ul { max-height:200px; overflow:auto; color:var(--muted-foreground); }
 @media(min-width:761px) and (max-height:800px) {

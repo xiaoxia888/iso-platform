@@ -1,9 +1,13 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {toast} from 'sonner'
 import {api} from '@/lib/api'
-import type {DrawingSite,DrawingZone,TreeScope,TreeHealth,ScopeNode,ScopeOperation,TreePipeline} from '@/lib/types'
+import {scopeOperationActive,type DrawingSite,type DrawingZone,type TreeScope,type TreeHealth,type ScopeNode,type ScopeOperation,type TreePipeline} from '@/lib/types'
 
 const emptyHealth:TreeHealth={pipelines:{},sites:{},zones:{},since:'',import_report:null}
+
+function latestOperation(current:ScopeOperation|null,next:ScopeOperation) {
+  return current?.id===next.id&&current.updated_at<=next.updated_at?next:current
+}
 
 export function useTreeScope(projectId:string,structureVersion:number,jobUpdate:string,onFinished:()=>Promise<unknown>){
   const [node,setNode]=useState<ScopeNode>({kind:'project',id:'',name:'当前项目'})
@@ -14,10 +18,13 @@ export function useTreeScope(projectId:string,structureVersion:number,jobUpdate:
   const [health,setHealth]=useState<TreeHealth>(emptyHealth)
   const [operation,setOperation]=useState<ScopeOperation|null>(null)
   const [submitting,setSubmitting]=useState(false)
+  const [stopPendingId,setStopPendingId]=useState('')
+  const [pollUnavailable,setPollUnavailable]=useState(false)
   const [generation,setGeneration]=useState(0)
-  const since=useRef(''),finish=useRef(onFinished)
+  const since=useRef(''),finish=useRef(onFinished),observedActive=useRef('')
   finish.current=onFinished
-  const busy=submitting||operation?.status==='queued'||operation?.status==='running'
+  const active=scopeOperationActive(operation?.status)
+  const busy=submitting||active
   const listingScope=useMemo<TreeScope>(()=>({project_id:projectId,kind:listingNode.kind,node_id:listingNode.id}),[projectId,listingNode])
   const listingSignature=JSON.stringify(listingScope)
   const checked=useMemo(()=>mode==='node'?new Set(listingIds.signature===listingSignature?listingIds.ids:[]):mode==='pipeline'?new Set([node.id]):mode==='manual'?manualIds:new Set<string>(),[mode,node.id,manualIds,listingIds,listingSignature])
@@ -28,7 +35,9 @@ export function useTreeScope(projectId:string,structureVersion:number,jobUpdate:
   useEffect(()=>{
     if(!projectId)return
     const controller=new AbortController()
-    void api.currentScopeOperation(projectId,controller.signal).then(setOperation).catch(()=>{})
+    void api.currentScopeOperation(projectId,controller.signal).then(value=>{
+      if(!controller.signal.aborted)setOperation(current=>current?.project_id===projectId?current:value)
+    }).catch(()=>{})
     return()=>controller.abort()
   },[projectId])
   useEffect(()=>{
@@ -40,25 +49,44 @@ export function useTreeScope(projectId:string,structureVersion:number,jobUpdate:
     return()=>controller.abort()
   },[projectId,structureVersion,jobUpdate,operation?.id,operation?.status,operation?.progress.done,generation])
   useEffect(()=>{
-    if(!operation||!['queued','running'].includes(operation.status))return
+    setPollUnavailable(false)
+    const id=operation?.id
+    if(!id||!active)return
     const controller=new AbortController()
-    const refreshInterval=operation.action==='weld-number'?350:800
-    const timer=setInterval(()=>{void api.scopeOperation(operation.id,controller.signal).then(async value=>{
-      setOperation(value)
-      if(!['queued','running'].includes(value.status)){
-        clearInterval(timer);await finish.current();setGeneration(v=>v+1)
-        if(value.location_summary){
-          const {found,remaining}=value.location_summary
-          const message=`已补定位 ${found} 个焊口，仍待定位 ${remaining} 个。`
-          if(remaining||value.progress.failed)toast.warning(message)
-          else toast.success(message)
-        }
-        else if(value.status==='completed')toast.success('所选范围操作已完成。')
-        else toast.warning(`本次成功 ${value.progress.success} 条，失败 ${value.progress.failed} 条，请查看异常管线。`)
+    let timer:number
+    const poll=async()=>{
+      try {
+        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(8000)])
+        const value=await api.scopeOperation(id,signal)
+        if(controller.signal.aborted)return
+        setPollUnavailable(false)
+        setOperation(current=>latestOperation(current,value))
+      } catch {
+        if(!controller.signal.aborted)setPollUnavailable(true)
+      } finally {
+        if(!controller.signal.aborted)timer=window.setTimeout(poll,500)
       }
-    }).catch(error=>{if(error.name!=='AbortError')toast.error(error.message)})},refreshInterval)
-    return()=>{clearInterval(timer);controller.abort()}
-  },[operation?.id,operation?.status,operation?.action])
+    }
+    timer=window.setTimeout(poll,250)
+    return()=>{window.clearTimeout(timer);controller.abort()}
+  },[operation?.id,active])
+  useEffect(()=>{
+    if(!operation||operation.project_id!==projectId)return
+    if(active){observedActive.current=operation.id;return}
+    if(observedActive.current!==operation.id)return
+    observedActive.current=''
+    void finish.current().finally(()=>setGeneration(v=>v+1)).catch(()=>{})
+    if(operation.status==='stopped')toast.info(`已停止，已处理 ${operation.progress.done}/${operation.progress.total} 条管线。`)
+    else if(operation.error)toast.warning(operation.error)
+    else if(operation.location_summary){
+      const {found,remaining}=operation.location_summary
+      const message=`已补定位 ${found} 个焊口，仍待定位 ${remaining} 个。`
+      if(remaining||operation.progress.failed)toast.warning(message)
+      else toast.success(message)
+    }
+    else if(operation.status==='completed')toast.success('所选范围操作已完成。')
+    else toast.warning(`本次成功 ${operation.progress.success} 条，失败 ${operation.progress.failed} 条，请查看异常管线。`)
+  },[operation,active,projectId])
   const pick=(value:ScopeNode)=>{setNode(value);setListingNode(value);setMode('node');setManualIds(new Set())}
   const toggle=(ids:string[],selected:boolean)=>{const next=new Set(checked);ids.forEach(id=>selected?next.add(id):next.delete(id));setManualIds(next);setMode('manual')}
   const run=async(action:ScopeOperation['action'],objectType='',enabled=true)=>{
@@ -66,7 +94,21 @@ export function useTreeScope(projectId:string,structureVersion:number,jobUpdate:
     setSubmitting(true)
     try{const next=await api.scopeAction(scope,action,objectType,enabled);setOperation(next);return next}catch(error){toast.error((error as Error).message);return null}finally{setSubmitting(false)}
   }
+  const stopOperation=async()=>{
+    if(!operation?.can_stop||stopPendingId===operation.id)return
+    const id=operation.id
+    setStopPendingId(id)
+    try {
+      const next=await api.stopScopeOperation(id)
+      setOperation(current=>latestOperation(current,next))
+    } catch(error) {
+      toast.error((error as Error).message)
+    } finally {
+      setStopPendingId(current=>current===id?'':current)
+    }
+  }
   return {scope,signature,listingScope,listingSignature,node,checked,health,operation,busy,generation,structureVersion,hasSelection,mode,
+    stopOperation,stopPending:Boolean(operation&&stopPendingId===operation.id),pollUnavailable,
     syncListingIds:(key:string,ids:string[])=>setListingIds(previous=>previous.signature===key&&previous.ids.join(',')===ids.join(',')?previous:{signature:key,ids}),
     pickSite:(site:DrawingSite)=>pick({kind:'site',id:site.id,name:site.name}),
     pickZone:(zone:DrawingZone)=>pick({kind:'zone',id:zone.id,name:zone.name}),

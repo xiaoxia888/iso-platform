@@ -3,6 +3,7 @@ import {ArrowLeft,Download,FileOutput,Scissors,Workflow,ChevronDown,CheckCheck,T
 import {toast} from 'sonner'
 import {Button} from '@/components/ui/button'
 import {Badge} from '@/components/ui/badge'
+import {Progress} from '@/components/ui/progress'
 import {Checkbox} from '@/components/ui/checkbox'
 import {Input} from '@/components/ui/input'
 import {ToggleGroup,ToggleGroupItem} from '@/components/ui/toggle-group'
@@ -14,7 +15,7 @@ import {TableMessage} from '@/components/common/TableMessage'
 import {usePageQuery} from '@/hooks/use-page-query'
 import type {useTreeScope} from '@/hooks/use-tree-scope'
 import {api} from '@/lib/api'
-import {objectLabels,type Job,type Project,type TreePipeline,type AnnotationFocus,type ImportReport,type TreeScope} from '@/lib/types'
+import {objectLabels,scopeOperationActive,type Job,type Project,type TreePipeline,type AnnotationFocus,type ImportReport,type TreeScope} from '@/lib/types'
 import {ImportReportDialog} from '@/features/imports/ImportReportDialog'
 import {JobWorkspace} from './JobWorkspace'
 import {ScopeDeleteDialog} from '@/features/tree/ScopeDeleteDialog'
@@ -30,7 +31,7 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
   const [search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(1),[limit,setLimit]=useState(20)
   const [exporting,setExporting]=useState(false),[errors,setErrors]=useState(false),[report,setReport]=useState<ImportReport|null>(null)
   const [deletion,setDeletion]=useState<{scope:TreeScope;label:string}|null>(null),[importing,setImporting]=useState<{scope:TreeScope;label:string}|null>(null),[progressOpen,setProgressOpen]=useState(false)
-  useEffect(()=>{if(tree.operation&&['queued','running'].includes(tree.operation.status))setProgressOpen(true)},[tree.operation?.id])
+  useEffect(()=>{if(scopeOperationActive(tree.operation?.status))setProgressOpen(true)},[tree.operation?.id])
   const disabled=working||tree.busy||!project?.enabled
   const {data:pageData,loading}=usePageQuery(async signal=>({...await api.scopePage(tree.listingScope,search,filter==='all'?'':filter,page,limit,signal),scopeSignature:tree.listingSignature}),[tree.listingSignature,search,filter,page,limit,tree.operation?.progress.done,tree.generation,tree.structureVersion,job?.id,job?.revision])
   const data=pageData?.scopeSignature===tree.listingSignature?pageData:null
@@ -46,7 +47,6 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
   const displayProgress=operation?scopeProgressDisplay(operation):null
   const progressText=operation?.location_summary
     ? `${progress?.done}/${progress?.total} · 已补定位 ${operation.location_summary.found} 个 · 仍待定位 ${operation.location_summary.remaining} 个`
-    : progress&&displayProgress?.phase ? displayProgress.count
     : progress ? `${progress.done}/${progress.total} · 成功 ${progress.success} · 失败 ${progress.failed}` : ''
   const toolbar=<div className="panel scope-toolbar" aria-label="所选范围操作">
     <div className="scope-heading"><strong title={tree.label}>{tree.label}</strong><Badge variant="outline">{targetCount} 条管线</Badge>{tree.checked.size?<Button size="xs" variant="link" onClick={tree.clearChecked}>清除勾选</Button>:null}<Button variant="link" size="xs" onClick={()=>{tree.pickProject();onBrowse()}}>选择整个项目</Button>{job&&!browsing?<Button variant="ghost" size="xs" onClick={onBrowse}><ArrowLeft data-icon="inline-start"/>范围列表</Button>:null}<Button size="xs" variant="outline" className="ml-auto" disabled={disabled||!targetCount} onClick={()=>setImporting({scope:tree.scope,label:tree.label})}><FileUp data-icon="inline-start"/>导入表格</Button><Button size="xs" variant="destructive" disabled={disabled||!targetCount} onClick={()=>setDeletion({scope:tree.scope,label:tree.label})}><Trash2 data-icon="inline-start"/>批量删除</Button></div>
@@ -69,14 +69,19 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
       <Button size="sm" variant="ghost" disabled={!tree.hasSelection} onClick={()=>setErrors(true)}>材质错误清单</Button>{tree.health.import_report?<Button size="xs" variant="link" onClick={()=>{void openReport()}}>导入结果{tree.health.import_report.failed?` · ${tree.health.import_report.failed} 条失败`:''}</Button>:null}
       {operation?.action==='draw'&&operation.progress.success>0&&operation.artifacts.includes('delivery.zip')&&scopeKey(operation.scope)===scopeKey(tree.scope)?<Button size="sm" variant="outline" asChild><a href={api.scopeOperationFile(operation.id,'delivery.zip')} download>下载本次图纸</a></Button>:null}
     </div>
-    {operation&&progress?<div className="scope-progress"><span>{scopeKey(operation.scope)!==scopeKey(tree.scope)?'上次操作 · ':''}{actions[operation.action]} · {progressText}</span><Button size="xs" variant="link" onClick={()=>setProgressOpen(true)}>查看进度</Button></div>:null}
+    {operation&&displayProgress?<div className="scope-progress">
+      <span>{scopeKey(operation.scope)!==scopeKey(tree.scope)&&!displayProgress.busy?'上次操作 · ':''}{actions[operation.action]} · {displayProgress.status} · {progressText}</span>
+      {displayProgress.busy?<Progress value={displayProgress.percent} aria-label="后台操作进度" aria-valuetext={displayProgress.count}/>:null}
+      <Button size="xs" variant="link" onClick={()=>setProgressOpen(true)}>查看进度</Button>
+    </div>:null}
   </div>
   const statusFilter=<ToggleGroup type="single" variant="outline" size="sm" aria-label="管线检查状态" value={filter} onValueChange={value=>{if(value){setFilter(value);setPage(1);if(!browsing)onBrowse()}}}>{([['all','全部',summary.total],['error','异常',summary.error],['review','待复核',summary.review],['pending','待出图',summary.pending],['ok','正常',summary.ok]] as const).map(([value,label,count])=><ToggleGroupItem key={value} value={value}>{label} {count}</ToggleGroupItem>)}</ToggleGroup>
   return <div className="scope-workspace">{toolbar}{browsing||!job?<section className="panel scope-overview" aria-label="所选范围管线"><div className="scope-overview-tools">{statusFilter}<Input aria-label="搜索范围管线" placeholder="搜索管线号或异常原因" value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}}/></div><div className="scope-table" aria-busy={loading}><Table><TableHeader><TableRow><TableHead><Checkbox aria-label="选择本页管线" checked={checked} onCheckedChange={value=>tree.toggle(ids,value===true)}/></TableHead><TableHead>管线号</TableHead><TableHead>SITE / ZONE</TableHead><TableHead>检查状态</TableHead><TableHead>说明</TableHead><TableHead>操作</TableHead></TableRow></TableHeader><TableBody><TableMessage columns={6} loading={loading&&!data} empty={!data?.items.length}/>{data?.items.map(row=><TableRow key={row.id} data-selected={tree.checked.has(row.id)||undefined}><TableCell><Checkbox aria-label={`勾选管线 ${row.name}`} checked={tree.checked.has(row.id)} onCheckedChange={value=>tree.toggle([row.id],value===true)}/></TableCell><TableCell title={row.name}><strong>{row.name}</strong></TableCell><TableCell>{row.hierarchy?.site_name||'—'}<small className="cell-description">{row.hierarchy?.zone_name||'—'}</small></TableCell><TableCell><Badge variant={row.health.state==='error'?'destructive':row.health.state==='review'?'warning':row.health.state==='ok'?'success':'outline'}>{row.health.label}</Badge></TableCell><TableCell className="scope-reason">{row.health.reason||'—'}</TableCell><TableCell><Button size="xs" variant="link" onClick={()=>onOpen(row)}>查看管线</Button><Button size="xs" variant="link" disabled={disabled} onClick={()=>onDelete(row)}>删除</Button></TableCell></TableRow>)}</TableBody></Table></div><PageControls label="范围管线" total={data?.filtered||0} page={data?.page||1} limit={limit} loading={loading&&!data} onPage={setPage} onLimit={value=>{setLimit(value);setPage(1)}}/></section>:<JobWorkspace key={job.id} treeManaged job={job} project={project} working={working||tree.busy} onChange={onChange} onProjects={onProjects} onMaterials={onMaterials} taskControls={<></>} focus={focus}/>}
     {errors?<MaterialErrors scope={tree.scope} signature={tree.signature} version={operation?.updated_at||''} exporting={exporting} onExport={()=>{void exportScope('material-errors')}} onMaterials={onMaterials} onClose={()=>setErrors(false)}/>:null}
     {deletion?<ScopeDeleteDialog {...deletion} onClose={()=>setDeletion(null)} onDeleted={async ids=>{await onDeleted(ids);tree.afterDeletion();onBrowse()}}/>:null}
     {importing?<ScopeTableImportDialog {...importing} onClose={()=>setImporting(null)} onImported={async()=>{await onTablesImported();tree.afterTableImport()}}/>:null}
-    {progressOpen&&operation?<ScopeProgressDialog operation={operation} exporting={exporting} onClose={()=>setProgressOpen(false)} onDownload={()=>{void exportScope('material-errors',operation.scope,operation.id)}}/>:null}
+    {progressOpen&&operation?<ScopeProgressDialog operation={operation} exporting={exporting} stopping={tree.stopPending} pollUnavailable={tree.pollUnavailable}
+      onStop={()=>{void tree.stopOperation()}} onClose={()=>setProgressOpen(false)} onDownload={()=>{void exportScope('material-errors',operation.scope,operation.id)}}/>:null}
     {report?<ImportReportDialog report={report} onClose={()=>setReport(null)}/>:null}
   </div>
 }

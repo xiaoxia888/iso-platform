@@ -78,14 +78,15 @@ def label_segments(frame):
                     if pd.notna(value):todo.extend(owners[value])
 
 
-def run_rules(rows,settings=None,*,equipment=(),connections=(),locked=None):
+def run_rules(rows,settings=None,*,equipment=(),connections=(),locked=None,progress=None):
     settings=settings or PrefabricationSettings()
     if not rows:raise InputError('没有可划分的焊口，请先解析 IDF。')
+    if progress:progress(0,len(RULES))
     frame=prepare_frame(rows)
     context=RuleContext(frame,settings,pd.DataFrame(equipment,columns=['设备法兰口坐标','备注']),
                         pd.DataFrame(connections,columns=['管线号','设备位号','设备法兰口坐标']))
     locked=locked or {}
-    for phase,apply in RULES:
+    for index_of_rule,(phase,apply) in enumerate(RULES,1):
         before=context.frame[['焊点类型','规则']].copy()
         try:apply(context)
         except Exception as error:
@@ -97,5 +98,6 @@ def run_rules(rows,settings=None,*,equipment=(),connections=(),locked=None):
         for index,row in context.frame.loc[changed].iterrows():
             context.trace.append({'index':int(index),'phase':phase,'rule':row['规则'],
                                   'before':before.at[index,'焊点类型'],'after':row['焊点类型']})
+        if progress:progress(index_of_rule,len(RULES))
     label_segments(context.frame)
     return context
