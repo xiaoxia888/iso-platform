@@ -67,7 +67,10 @@ class DrawingTree:
         ) """
         where='position=1';values=[zone_id]
         if search.strip():
-            where+=" AND json_extract(payload,'$.name') LIKE ? ESCAPE '\\'";values.append(search_value(search))
+            where += (" AND (json_extract(payload,'$.name') LIKE ? ESCAPE '\\'"
+                      " OR (json_extract(payload,'$.source_origin.branch') IS NOT NULL"
+                      " AND json_extract(payload,'$.source_origin.name') LIKE ? ESCAPE '\\'))")
+            values.extend([search_value(search)] * 2)
         with self.store.connection() as db:
             if selected_id and not search.strip():
                 focus=db.execute(base+"SELECT row_no FROM (SELECT id,ROW_NUMBER() OVER (ORDER BY json_extract(payload,'$.name') COLLATE NOCASE,id) AS row_no FROM ranked WHERE position=1) WHERE id=?",[zone_id,selected_id]).fetchone()
@@ -81,13 +84,19 @@ class DrawingTree:
                 'total':total,'filtered':total,'page':page,'limit':limit,'pages':pages}
 
     def delete(self,kind,key):
-        with self.store.lock,self.store.connection() as db:
-            if kind=='site':
-                self.site(key)
-                count=db.execute("SELECT COUNT(*) FROM entities WHERE kind='drawing-zone' AND json_extract(payload,'$.site_id')=?",(key,)).fetchone()[0]
-            else:
-                self.zone(key)
-                count=db.execute("SELECT COUNT(*) FROM jobs WHERE json_extract(payload,'$.zone_id')=?",(key,)).fetchone()[0]
-            if count:raise InputError('该节点仍有下级节点或管线，请先删除下级。')
-            db.execute('DELETE FROM entities WHERE kind=? AND id=?',('drawing-'+kind,key))
+        from app.services.pdms_sync_state import cleanup_attempt_logs, detach_node_attempts
+
+        with self.store.lock:
+            with self.store.connection() as db:
+                if kind=='site':
+                    site,zone=self.site(key),None
+                    count=db.execute("SELECT COUNT(*) FROM entities WHERE kind='drawing-zone' AND json_extract(payload,'$.site_id')=?",(key,)).fetchone()[0]
+                else:
+                    node=self.zone(key)
+                    site,zone=self.site(node['site_id']),node['name']
+                    count=db.execute("SELECT COUNT(*) FROM jobs WHERE json_extract(payload,'$.zone_id')=?",(key,)).fetchone()[0]
+                if count:raise InputError('该节点仍有下级节点或管线，请先删除下级。')
+                attempts=detach_node_attempts(db,site['project_id'],site['name'],zone)
+                db.execute('DELETE FROM entities WHERE kind=? AND id=?',('drawing-'+kind,key))
+            cleanup_attempt_logs(self.store,attempts)
         return {'deleted':True}

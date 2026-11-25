@@ -56,9 +56,12 @@ class WorkspaceOperations:
             row={'id':key,'project_id':scope.project_id,'scope':scope.model_dump(),'action':action,'object_type':object_type,
                  'enabled':enabled,'status':'queued','created_at':timestamp(),'progress':{'done':0,'total':len(ids),'success':0,'failed':0},
                  'job_ids':ids,'rows':[],'error':'','current_pipeline':'','artifacts':[],'result':None,'revision':1}
-            for job in jobs:job.update(status='queued',scope_busy=True,bulk_operation_id=key,error='')
-            self.store.save_many(jobs)
-            self.save(row)
+            for job in jobs:
+                job.update(status='queued', scope_busy=True, bulk_operation_id=key, error='')
+            row['updated_at'] = timestamp()
+            with self.store.connection() as database:
+                self.store.write_jobs(database, jobs)
+                self.store.write_entity(database, 'workspace-operation', key, row)
             for old in self.store.entities('workspace-operation'):
                 if old['id']!=key and old['project_id']==scope.project_id and old['status'] not in {'queued','running'}:
                     with self.store.connection() as db:db.execute("DELETE FROM entities WHERE kind='workspace-operation' AND id=?",(old['id'],))
@@ -145,6 +148,9 @@ class WorkspaceOperations:
         if name not in row['artifacts'] or not row.get('artifact_dir'):raise InputError('当前操作尚未生成此文件。')
         jobs=[self.store.get(key) for key in row['job_ids']]
         if row.get('versions')!=result_versions(jobs):raise InputError('所选管线已变化，请重新生成图纸。')
+        if name == 'delivery.zip':
+            from app.services.drawing_delivery import archive_path, delivery_jobs
+            return archive_path(self.store.root, row['artifact_dir'], delivery_jobs(jobs), row['result'])
         return Path(row['artifact_dir'])/name
 
 

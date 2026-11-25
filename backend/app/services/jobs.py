@@ -27,8 +27,9 @@ from app.engines.pdms import restore_idf
 from app.engines.pipe_cuts import native_cuts_match, pipe_cut_rows
 from app.engines.weld_locators import has_return_locators
 from app.parsers.idf import parse_idf
-from app.rendering.export import render_drawings, svg_document
+from app.rendering.export import render_drawings
 from app.services.bundles import pair_sheets
+from app.services.desktop_configuration import seed_configuration
 from app.services.locating import locate_welds
 from app.services.native_axis_anchors import support_controls
 from app.services.settings import Settings
@@ -44,13 +45,14 @@ from app.services.weld_checks import branch_location_conflicts
 from app.services.numbering import validate_numbers,refresh_number_labels
 from app.services.paired_inputs import paired_input_report,paired_input_warnings,with_location_counts
 from app.services.paired_files import staged_paired_files, restore_source_underlay
+from app.services.paired_weld_recovery import apply_recovery, recover_pipeline
 from app.services.job_execution import restore_job, render_job
 from app.services.prefabrication import classify_job,classify_jobs,public_report,refresh_segments
 from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
-ANALYSIS_VERSION = 'idf-connection-v8'
+ANALYSIS_VERSION = 'idf-connection-v11'
 
 
 def event(job, text):
@@ -74,7 +76,7 @@ def require_idle(job, revision=None):
 
 
 def public_job(job, detail=True):
-    result = {key: value for key, value in job.items() if key not in {'bundle_dir', 'artifact_dir', 'engine_run_dir', 'imported_rows','component_objects','native_source_bundle_dir','component_table_overrides'}}
+    result = {key: value for key, value in job.items() if key not in {'bundle_dir', 'artifact_dir', 'engine_run_dir', 'imported_rows','component_objects','native_source_bundle_dir','component_table_overrides','weld_location_recovery'}}
     result['component_imports']={kind:{'count':len(value['rows']),'filename':value['filename']} for kind,value in job.get('component_table_overrides',{}).items()}
     numbered=sum(bool(row.get('number')) for row in job.get('welds',[]))
     result['weld_numbering']={**job.get('weld_numbering',{'enabled':True}), 'numbered':numbered,
@@ -122,8 +124,10 @@ def public_job(job, detail=True):
 
 
 class Jobs:
-    def __init__(self, root: Path, start_worker=True):
+    def __init__(self, root: Path, start_worker=True, *, initial_configuration=None):
         self.store, self.queue, self.stopped = Store(root), Queue(), Event()
+        if initial_configuration is not None:
+            seed_configuration(self.store, initial_configuration)
         self.settings = Settings(self.store.root)
         self.projects = Projects(self.store)
         self.profiles = self.projects.profiles
@@ -280,6 +284,7 @@ class Jobs:
                 job['bundle_dir']=str(stage)
                 job['inputs']=[i for i in job['inputs'] if Path(i['name']).suffix.lower()=='.idf']+manifest
                 self.rebuild(job)
+                recover_pipeline(self, job)
                 job['revision']+=1
                 job['status'],job['error']='ready',''
                 event(job,f'已更新 {len(job["pages"])} 页配套图纸，保留焊口编号与分类。'+
@@ -317,6 +322,7 @@ class Jobs:
         support_points = support_controls(model, sheets) if sheets else []
         if sheets:
             locate_welds(model, sheets, welds, job.get('engine_audit', {}).get('weld_references', {}), support_points=support_points)
+        apply_recovery(job, welds)
         if 'component_selection' not in job:
             # Earlier versions assigned all auto numbers during extraction.
             for row in job.get('component_objects',[]):
@@ -511,6 +517,9 @@ class Jobs:
             refresh_number_labels(job['welds'],rules)
             if 'location' in values:
                 location = values['location']
+                if recovery := job.get('weld_location_recovery'):
+                    recovery['welds'].pop(weld_id, None)
+                row.pop('location_recovery_issue', None)
                 if location is None:
                     row['location'], row['location_status'] = None, 'unresolved'
                 else:
@@ -682,6 +691,8 @@ class Jobs:
                 if action == 'restore' or (action == 'draw' and self.needs_native(job)):
                     job = restore_job(self, job, restore_idf)
                 if action != 'restore':
+                    if recover_pipeline(self, job):
+                        self.store.save(job)
                     job = render_job(self, job, render_drawings)
             self.store.save(job)
             from app.services.pipelines import prune
@@ -728,17 +739,16 @@ class Jobs:
             self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'failed','error':message.replace(secret,'[REDACTED]') if secret else message,'directory':str(directory)})
 
     def preview(self, job_id, page_number):
-        job = self.store.get(job_id)
-        _, sheets = self.load(job)
-        sheet = next((sheet for sheet in sheets if sheet.number == page_number), None)
-        if sheet is None:
-            raise InputError('找不到对应图页。')
-        return svg_document(sheet)
+        from app.services.drawing_previews import source_svg
+        return source_svg(self.store.get(job_id), page_number)
 
     def artifact(self, job_id, filename):
         job = self.store.get(job_id)
         if filename not in job['artifacts'] or not job['artifact_dir']:
             raise InputError('图纸尚未生成或已因焊口表变更而失效。')
+        if filename == 'delivery.zip':
+            from app.services.drawing_delivery import archive_path
+            return archive_path(self.store.root, job['artifact_dir'], [job], job.get('result') or {})
         return Path(job['artifact_dir'])/filename
 
     def engine_log(self, job_id):

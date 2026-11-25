@@ -8,6 +8,7 @@ from app.domain.prefabrication import PrefabricationSettings
 from app.domain.component_numbering import ComponentNumbering
 from app.services.storage import timestamp
 from app.services.paging import entity_page
+from app.services.pdms_templates import template_record
 
 OPTION_FIELDS=('drawing_template','rules','prefabrication','component_numbering')
 
@@ -19,6 +20,7 @@ class DrawingProfileInput(BaseModel):
     name:str=Field(min_length=1,max_length=100)
     description:str=Field(default='',max_length=2000)
     drawing_template:str='source'
+    pdms_template_id:str|None=Field(default=None,max_length=100)
     rules:WeldRules=Field(default_factory=WeldRules)
     prefabrication:PrefabricationSettings=Field(default_factory=PrefabricationSettings)
     component_numbering:ComponentNumbering=Field(default_factory=ComponentNumbering)
@@ -62,6 +64,13 @@ class DrawingProfiles:
         if row.get('deleted_at') and not include_deleted:raise InputError('出图配置已删除，请恢复或重新选择。')
         return row
 
+    def default_id(self):
+        enabled = [row['id'] for row in self.store.entities('drawing-profile')
+                   if row['enabled'] and not row.get('deleted_at')]
+        if 'default' in enabled:
+            return 'default'
+        return next(iter(enabled), None)
+
     def counts(self,ids):
         if not ids:return {}
         with self.store.connection() as db:
@@ -84,10 +93,14 @@ class DrawingProfiles:
             if old and payload.revision!=old['revision']:raise ConflictError('出图配置已变化，请刷新后再保存。')
             if any(r['id']!=key and r['name'].casefold()==values['name'].casefold() for r in self.list()):raise InputError('出图配置名称已存在。')
             if old:
+                if 'pdms_template_id' not in payload.model_fields_set:
+                    values['pdms_template_id'] = old.get('pdms_template_id')
                 saved_rules = WeldRules.model_validate(old.get('rules', {}))
                 optional_rules = {*DEFAULT_STOCK_CLEARANCES, 'threaded_weld_mode'}
                 for field in optional_rules - payload.rules.model_fields_set:
                     values['rules'][field] = getattr(saved_rules, field)
+            if values['pdms_template_id']:
+                template_record(self.store, values['pdms_template_id'])
             key=key or uuid.uuid4().hex
             values.update(id=key,revision=old.get('revision',0)+1,created_at=old.get('created_at',timestamp()),updated_at=timestamp())
             return self.store.put_entity('drawing-profile',key,values)

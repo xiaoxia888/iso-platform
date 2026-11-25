@@ -51,7 +51,9 @@ def import_staged(tasks, key, inputs, project_id, title='', zone_id=None, ignore
                 except Exception as error:
                     reject(job_id, error)
             created, neighbours = assemble_import(jobs, drafts, on_error=lambda draft,error:reject(draft.job['id'],error),
-                                                   on_progress=report_pipeline)
+                                                   on_progress=report_pipeline,
+                                                   on_locating=(lambda name, done, total: progress(
+                                                       phase='locating', done=done, total=total, current=name)) if progress else None)
             for job in created:
                 plan = paths_by_id[job['id']]
                 plan['row'].update(status='imported', reason='', job_id=job['id'], files=plan['source_files'])

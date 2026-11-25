@@ -49,6 +49,24 @@ class WeldTests(unittest.TestCase):
         self.assertEqual([row['xyz_mm'] for row in cuts], [[12000, 0, 0]])
         self.assertEqual(len(welds), 2)
 
+    def test_page_break_continues_straight_stock_without_creating_a_weld(self):
+        start, join, end = (0, 0, 0), (7500, 0, 0), (15000, 0, 0)
+        origin_weld = (geometry(120, start)+'\n'+text(-39, '1/1')+'\n').encode('ascii')
+        marker = text(-38, '++++')
+        tube = geometry(100, join, end, material=1)
+
+        def recognize(records, rules=None):
+            source = idf(records, length=7500).replace(origin_weld, b'', 1)
+            rows, _ = build_welds(parse_idf(source), rules or WeldRules())
+            return [(tuple(row['xyz_mm']), row['source']) for row in rows]
+
+        self.assertEqual(recognize([marker, tube]), [((12000, 0, 0), 'split')])
+        self.assertEqual(recognize([marker, tube], WeldRules(cs_length_m=7.5)), [(join, 'split')])
+        self.assertEqual(recognize([tube]), [(join, 'connection')])
+        self.assertEqual(recognize([marker, tube, geometry(120, join, skey='BW')]), [(join, 'explicit')])
+        self.assertEqual(recognize([marker, geometry(100, join, end, material=2)]), [(join, 'connection')])
+        self.assertEqual(recognize([marker, geometry(100, join, (7500, 7500, 0), material=1)]), [(join, 'connection')])
+
     def test_olet_root_keeps_through_stock_continuous_and_respects_an_explicit_seam(self):
         root = (6030.15, 0, 0)
         branch = [geometry(40, root, root, material=1), text(-39, 'OLET'),

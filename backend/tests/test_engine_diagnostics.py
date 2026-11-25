@@ -1,10 +1,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from app.domain.models import InputError
 from app.services.jobs import Jobs
-from tests.fixtures import bundle
+from tests.fixtures import bundle, idf
 
 
 HEADER = 'ERROR detected in pipe /CWR-12401-350-QHA\n'
@@ -40,6 +41,46 @@ class EngineDiagnosticTests(unittest.TestCase):
         for code, label in [('1057', '支架'), ('1099', '图纸注释')]:
             with self.subTest(code=code), self.assertRaisesRegex(InputError, label+'定位失败'):
                 native_diagnostics(HEADER + f'(35:{code}) ERROR - Unable to position item\n' + OUTPUT)
+
+    def test_pipe_geometry_errors_expose_the_native_reason(self):
+        from app.engines.diagnostics import native_diagnostics
+        log = (HEADER + '(35:1019) Fittings overlap which cannot be cut back\n' + OUTPUT
+               + 'WARNING - Data fault, doubleback pipe!\n')
+        with self.assertRaisesRegex(InputError, '管件重叠.*35:1019.*管段折返'):
+            native_diagnostics(log)
+
+    def test_unrecognized_native_errors_keep_the_original_code_and_text(self):
+        from app.engines.diagnostics import native_diagnostics
+
+        lines = ['(98:765) Catalogue record is missing from this MDB',
+                 '(99:812) ERROR - Native specification could not be resolved']
+        for log, diagnostic in [(HEADER + lines[0] + '\n' + OUTPUT, lines[0]),
+                                (lines[1] + '\n' + OUTPUT, lines[1])]:
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(InputError) as error:
+                native_diagnostics(log)
+            self.assertIn(diagnostic, str(error.exception))
+
+    def test_restore_includes_error_from_message_file_before_plotting(self):
+        from app.engines import pdms
+
+        secret = 'unit-test-credential'
+        raw_error = '(98:765) ERROR - Missing native catalogue component /TEST/FIT1'
+
+        def run(*args):
+            directory = args[-2]
+            (directory/'engine.log').write_text('Starting native process\n', encoding='utf-8')
+            (directory/'messages.txt').write_text(raw_error+f' ({secret})\n', encoding='utf-8')
+            return 1, 0.1
+
+        with (TemporaryDirectory() as temp,
+              patch.object(pdms, 'validate_settings', return_value=(Path('C:/PDMS'), Path('C:/PDMS/options.met'))),
+              patch.object(pdms, 'run_batch', side_effect=run)):
+            folder = Path(temp)/'restore'
+            with self.assertRaises(InputError) as error:
+                pdms.restore_idf(idf(), 'TEST', {}, secret, folder)
+            self.assertIn(raw_error, str(error.exception))
+            self.assertNotIn(secret, str(error.exception))
+            self.assertNotIn(secret, (folder/'engine.log').read_text(encoding='utf-8'))
 
     def test_native_warnings_are_exposed_after_rebuild(self):
         with TemporaryDirectory() as temp:

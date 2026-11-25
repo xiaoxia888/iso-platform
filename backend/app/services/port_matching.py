@@ -37,7 +37,7 @@ def reject_shared_points(welds):
             if row['location'].get('method') in {'native-weld-point-HIT','explicit-IDF-weld-HIT'}:return 1
             if row['location'].get('method') in {
                 'native-valve-port-outline-HIT', 'native-socket-flange-port',
-                'native-threaded-fitting-port',
+                'native-threaded-fitting-port', 'native-socket-terminal-port',
             }:return 2
             return 3
         rank=min(authority(row) for row in rows)

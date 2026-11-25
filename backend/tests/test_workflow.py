@@ -1,7 +1,9 @@
 from tests.fixtures import numbered_job
 from collections import Counter
+import io
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 import zipfile
@@ -15,6 +17,9 @@ from app.domain.rules import WeldRules
 from app.engines.pdms import prepare_transfer, replace_text_record, transfer_failure_message
 from app.main import create_app
 from app.parsers.idf import parse_idf
+from app.parsers.plt import parse_plt
+from app.rendering.native_pdf import PT, attach_pdf
+from app.rendering.plt_pdf import draw_plt_base
 from app.services.jobs import Jobs
 from tests.fixtures import bundle, idf
 
@@ -40,8 +45,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(snapshot['revision'], job['revision'])
         self.assertEqual(snapshot['inputs'][0]['sha256'], job['inputs'][0]['sha256'])
         with zipfile.ZipFile(self.service.artifact(job['id'], 'delivery.zip')) as archive:
-            self.assertIn('inputs/source.idf', archive.namelist())
-            self.assertIn('inputs/TEST_Sht_1.hit', archive.namelist())
+            self.assertEqual(set(archive.namelist()), {'TEST/TEST.idf', 'TEST/TEST.pdf'} | {
+                f'TEST/TEST_Sht_{page}.{extension}' for page in (1, 2) for extension in ('plt', 'hit')
+            })
+            self.assertEqual(archive.read('TEST/TEST.idf'), idf())
+            with pymupdf.open(stream=archive.read('TEST/TEST.pdf'), filetype='pdf') as pdf:
+                self.assertEqual([page.get_text().strip() for page in pdf], ['1', ''])
 
     def test_cross_sheet_ambiguity_does_not_create_a_guessed_label(self):
         job = numbered_job(self.service,'paired', bundle(duplicate=True))
@@ -156,6 +165,86 @@ class WorkflowTests(unittest.TestCase):
 
 
 class APITests(unittest.TestCase):
+    def test_native_multipage_pdf_registers_and_previews_only_the_requested_sheet(self):
+        with tempfile.TemporaryDirectory() as temporary, TestClient(create_app(temporary, start_worker=False)) as client:
+            words = (11, 4202, 5942, 3, 100, 300, 4, 900, 300, 4, 900, 800, 4, 100, 800, 4, 100, 300, 1)
+            plot = b'PDMS TEST PLOT  ' + struct.pack(f'>{len(words)}H', *words)
+            with pymupdf.open() as source:
+                for number in (1, 2):
+                    sheet = parse_plt(plot)
+                    page = source.new_page(width=sheet.width_mm*PT, height=sheet.height_mm*PT)
+                    draw_plt_base(page, sheet)
+                    page.insert_text((100, 100), f'Native page {number}')
+                merged = source.tobytes()
+            files = [('drawing.idf', idf()), ('drawing001.pdf', merged),
+                     ('drawing001.plt', plot), ('drawing001.hit', b"20 30 =1/1 'WELD'\n"),
+                     ('drawing002.plt', plot), ('drawing002.hit', b'')]
+            response = client.post('/api/tasks', data={'mode': 'paired'}, files=[('files', file) for file in files])
+            self.assertEqual(response.status_code, 201, response.text)
+            key = response.json()['pipelines'][0]['id']
+            service = client.app.state.jobs
+            saved = service.store.get(key)
+            self.assertEqual(saved['summary']['pages'], 2)
+            self.assertEqual((Path(saved['bundle_dir'])/'drawing001.pdf').read_bytes(), merged)
+
+            url = f'/api/jobs/{key}/preview/2/image'
+            with patch('app.services.bundles.attach_pdf', wraps=attach_pdf) as alignment:
+                first = client.get(url)
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(first.headers['content-type'], 'image/png')
+                self.assertEqual(client.get(url).content, first.content)
+                alignment.assert_called_once()
+                self.assertEqual(alignment.call_args.args[2], 1)
+
+            service.number_welds_batch([key])
+            service.execute(key, 'draw')
+            result = client.get(f'/api/jobs/{key}/files/drawing.pdf')
+            self.assertEqual(result.status_code, 200)
+            self.assertIn('TEST.pdf', result.headers['content-disposition'])
+            with pymupdf.open(stream=result.content, filetype='pdf') as exported:
+                self.assertIn('Native page 1', exported[0].get_text())
+                self.assertIn('Native page 2', exported[1].get_text())
+            enlarged = client.get(url, params={'annotated': True, 'detail': True})
+            self.assertEqual(enlarged.headers['content-type'], 'image/png')
+            self.assertGreater(pymupdf.Pixmap(enlarged.content).width, pymupdf.Pixmap(first.content).width)
+            with zipfile.ZipFile(service.artifact(key, 'delivery.zip')) as archive:
+                self.assertEqual(archive.read('TEST/TEST_Sht_2.plt'), plot)
+                self.assertEqual(archive.read('TEST/TEST_Sht_1.hit'), files[3][1])
+                self.assertEqual(archive.read('TEST/TEST.pdf'), result.content)
+
+    def test_download_full_pipeline_pdf_and_repackage_saved_drawings(self):
+        with tempfile.TemporaryDirectory() as temporary, TestClient(create_app(temporary, start_worker=False)) as client:
+            service = client.app.state.jobs
+            files = [(name.replace('_Sht_', '_'), data) for name, data in bundle()]
+            job = numbered_job(service, 'paired', files)
+            key = job['id']
+            service.execute(key, 'draw')
+            current = service.store.get(key)
+            self.assertIsNotNone(current['result'], current['error'])
+            path = Path(current['artifact_dir']) / 'delivery.zip'
+            with zipfile.ZipFile(path, 'a') as archive:
+                archive.writestr('legacy-process-file.svg', '<svg/>')
+            current['result']['delivery_format'] = 3
+            with zipfile.ZipFile(path.with_name('pipeline-delivery.zip'), 'w') as archive:
+                archive.writestr('TEST/TEST_1.plt', b'legacy format')
+            service.store.save(current)
+
+            response = client.get(f'/api/jobs/{key}/files/drawing.pdf')
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('TEST.pdf', response.headers['content-disposition'])
+            self.assertEqual(client.get(f'/api/jobs/{key}/pages/2/pdf').status_code, 200)
+            self.assertEqual(client.get(f'/api/jobs/{key}/pages/3/pdf').status_code, 400)
+            package = client.get(f'/api/jobs/{key}/files/delivery.zip')
+            self.assertEqual(package.status_code, 200)
+            with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
+                self.assertNotIn('legacy-process-file.svg', archive.namelist())
+                self.assertIn('TEST/TEST_Sht_1.plt', archive.namelist())
+                self.assertEqual(archive.read('TEST/TEST.pdf'), response.content)
+                with pymupdf.open(stream=response.content, filetype='pdf') as pdf:
+                    self.assertEqual(len(pdf), 2)
+                    self.assertEqual(pdf[1].get_text().strip(), '')
+                    self.assertTrue(pdf[1].get_drawings())
+
     def test_static_javascript_uses_module_mime_even_on_windows(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

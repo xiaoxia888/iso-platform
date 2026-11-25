@@ -11,6 +11,21 @@ import { weldCellText } from '@/lib/coordinates'
 import type { AnnotationFocus } from '@/lib/types'
 import { locationLabels,labelLabels } from '@/features/annotations/states'
 
+function isCrossLine(weld: Weld) {
+  return weld.source === 'boundary' || Boolean(weld.other_pipeline)
+}
+
+function matchesScope(weld: Weld, scope: string) {
+  switch (scope) {
+    case 'all': return true
+    case 'cross-line': return isCrossLine(weld)
+    case 'issues': return Boolean(weld.annotation?.code)
+    case 'unlocated': return ['unresolved', 'ambiguous'].includes(weld.annotation?.location_status || weld.location_status)
+    case 'review': return weld.annotation?.severity === 'warning'
+    default: return weld.annotation?.code === scope
+  }
+}
+
 function WeldCheck({ weld }: { weld: Weld }) {
   const { annotation } = weld
   const location = annotation?.location_status || weld.location_status
@@ -31,7 +46,9 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
   const [page, setPage] = useState(1)
   const [limit, setLimit] = useState(10)
   const [scope,setScope]=useState('all')
-  const rows = job.welds.filter(row => `${row.number} ${row.kind} ${kindLabels[row.kind]} ${Object.values(row.cells || {}).join(' ')}`.toLowerCase().includes(search.toLowerCase()) && (scope==='all'||(scope==='issues'?Boolean(row.annotation?.code):scope==='unlocated'?['unresolved','ambiguous'].includes(row.annotation?.location_status||row.location_status):scope==='review'?row.annotation?.severity==='warning':row.annotation?.code===scope)))
+  const query = search.trim().toLowerCase()
+  const rows = job.welds.filter(weld => matchesScope(weld, scope) && (!query ||
+    `${weld.number} ${weld.kind} ${kindLabels[weld.kind]} ${weld.other_pipeline ?? ''} ${Object.values(weld.cells || {}).join(' ')}`.toLowerCase().includes(query)))
   const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length/limit)))
   const visibleRows = rows.slice((currentPage-1)*limit, currentPage*limit)
   const originHint = job.import_comparison
@@ -46,9 +63,23 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
     if(index>=0)setPage(Math.floor(index/limit)+1)
   },[focus?.key,job.id])
   return <div className="weld-table-content">
-    <div className="weld-table-toolbar"><div className="table-origin"><span title={originHint}>{job.table_import_id ? '使用已有表' : '自动生成'}</span>{job.table_import_id ? <Button size="xs" variant="link" disabled={disabled} onClick={onReset}>恢复自动生成</Button> : null}</div><NativeSelect aria-label="焊口检查范围" size="sm" value={scope} onChange={event=>{setScope(event.target.value);setPage(1)}}><NativeSelectOption value="all">全部焊口</NativeSelectOption><NativeSelectOption value="issues">仅异常</NativeSelectOption><NativeSelectOption value="unlocated">未定位／有歧义</NativeSelectOption><NativeSelectOption value="review">待复核</NativeSelectOption><NativeSelectOption value="label_failed">已定位但未标注</NativeSelectOption></NativeSelect><Input aria-label="搜索焊口表" placeholder="搜索编号、类型、材质…" value={search} onChange={event => { setSearch(event.target.value); setPage(1) }} /></div>
-    <div className="weld-table-scroll weld-rows-scroll"><Table><TableHeader><TableRow>{job.weld_columns.map(label => <Fragment key={label}><TableHead className={label === '焊点编号' ? 'weld-number' : undefined}>{label}</TableHead>{label==='焊点编号'?<TableHead>标注检查</TableHead>:null}</Fragment>)}<TableHead>操作</TableHead></TableRow></TableHeader>
-      <TableBody>{visibleRows.map(weld => <TableRow key={weld.weld_id} data-focused={focus?.object_id===weld.weld_id||undefined} title={[`${kindLabels[weld.kind]}连接（${weld.kind.toUpperCase()}）`, ...weld.review_notes].join('；')}>
+    <div className="weld-table-toolbar">
+      <div className="table-origin"><span title={originHint}>{job.table_import_id ? '使用已有表' : '自动生成'}</span>{job.table_import_id ? <Button size="xs" variant="link" disabled={disabled} onClick={onReset}>恢复自动生成</Button> : null}</div>
+      <NativeSelect aria-label="焊口检查范围" size="sm" value={scope} onChange={event => { setScope(event.target.value); setPage(1) }}>
+        <NativeSelectOption value="all">全部焊口</NativeSelectOption>
+        <NativeSelectOption value="cross-line">仅跨线口</NativeSelectOption>
+        <NativeSelectOption value="issues">仅异常</NativeSelectOption>
+        <NativeSelectOption value="unlocated">未定位／有歧义</NativeSelectOption>
+        <NativeSelectOption value="review">待复核</NativeSelectOption>
+        <NativeSelectOption value="label_failed">已定位但未标注</NativeSelectOption>
+      </NativeSelect>
+      <Input aria-label="搜索焊口表" placeholder="搜索编号、类型、材质…" value={search} onChange={event => { setSearch(event.target.value); setPage(1) }} />
+    </div>
+    <div className="weld-table-scroll weld-rows-scroll"><Table><TableHeader><TableRow>{job.weld_columns.map(label => <Fragment key={label}>
+      <TableHead className={label === '焊点编号' ? 'weld-number' : undefined}>{label}</TableHead>
+      {label === '焊点编号' ? <><TableHead>跨线接口</TableHead><TableHead>标注检查</TableHead></> : null}
+    </Fragment>)}<TableHead>操作</TableHead></TableRow></TableHeader>
+      <TableBody>{visibleRows.map(weld => <TableRow key={weld.weld_id} data-focused={focus?.object_id===weld.weld_id||undefined} data-cross-line={isCrossLine(weld)||undefined} title={[`${kindLabels[weld.kind]}连接（${weld.kind.toUpperCase()}）`, ...weld.review_notes].join('；')}>
         {job.weld_columns.map(label => {
           const value = weldCellText(label, weld.cells?.[label])
           if (label === '焊点编号') {
@@ -56,6 +87,9 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
               <TableCell className="weld-number" title={weld.number || '待编号'}>
                 <span>{weld.number || '—'}</span>
                 <small title={kindLabels[weld.kind]}>{weld.kind.toUpperCase()}</small>
+              </TableCell>
+              <TableCell className="weld-cross-line" title={weld.other_pipeline}>
+                {isCrossLine(weld) ? <><Badge variant="outline">跨线口</Badge>{weld.other_pipeline ? <span>{weld.other_pipeline}</span> : null}</> : '—'}
               </TableCell>
               <WeldCheck weld={weld}/>
             </Fragment>

@@ -11,6 +11,8 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.domain.models import InputError
 from app.domain.weld_table import FIELDS, table_cells
+from app.rendering.export import weld_workbook
+from app.rendering.workbook import XLSX_MEDIA_TYPE
 from app.services.jobs import require_idle
 from app.services.workspace_scope import Scope, selected_ids, scope_page, project_health
 from app.services.error_workbook import material_rows, workbook_bytes, COLUMNS
@@ -37,7 +39,7 @@ class Action(BaseModel):
 
 class Export(BaseModel):
     scope: Scope
-    kind: Literal['welds','valve','flange','support','material-errors','drawings']
+    kind: Literal['welds','welds-xlsx','valve','flange','support','material-errors','drawings']
     operation_id: str|None=None
 
 
@@ -149,15 +151,18 @@ def export(payload:Export,request:Request):
             if operation['project_id']!=payload.scope.project_id or operation['action']!='segment':raise InputError('当前操作没有对应的分段材质清单。')
             ids=[r['job_id'] for r in operation['rows'] if r['status']=='failed']
             jobs=selected_jobs(service,Scope(project_id=payload.scope.project_id,kind='pipelines',job_ids=ids),materials_only=True) if ids else []
-            return Response(workbook_bytes(material_rows(jobs)),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            return Response(workbook_bytes(material_rows(jobs)),media_type=XLSX_MEDIA_TYPE,
                             headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote('材质错误清单.xlsx')})
         jobs=selected_jobs(service,payload.scope,materials_only=payload.kind=='material-errors')
         if not jobs:raise InputError('当前范围没有管线。')
         if payload.kind!='material-errors':
             for job in jobs:require_idle(job)
         if payload.kind=='material-errors':
-            return Response(workbook_bytes(material_rows(jobs)),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            return Response(workbook_bytes(material_rows(jobs)),media_type=XLSX_MEDIA_TYPE,
                             headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote('材质错误清单.xlsx')})
+        if payload.kind=='welds-xlsx':
+            return Response(weld_workbook(row for job in jobs for row in job['welds']), media_type=XLSX_MEDIA_TYPE,
+                            headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
         if payload.kind=='drawings':
             key=uuid.uuid4().hex
             task={'id':key,'revision':1,'title':'所选范围图纸'}

@@ -1,6 +1,6 @@
 import type { CatalogueSync, Classification, Dimension, DrawingTemplate, EngineSettings, ImportPreview, Job, Location, Material, MaterialDraft, MaterialMatch, NativeMaterial, NativePage, PageData, Project, ProjectDraft, Rules } from './types'
 import type { DrawingTask, DrawingTaskSummary,DrawingSite,DrawingZone,TreePipeline,ObjectKind,PlotTarget } from './types'
-import type { AnnotationFilters,AnnotationPage,PipelineSummary } from './types'
+import type { AnnotationFilters,AnnotationPage,PdmsTemplate,PipelineSummary } from './types'
 import type {TreeScope,ScopePage,TreeHealth,ScopeOperation,ImportProgress,MaterialError} from './types'
 import {uploadWithProgress} from './import-upload'
 import type {ScopeDeletionPreview,ScopeTableKind,ScopeTablePreview} from './types'
@@ -8,6 +8,7 @@ import type {ScopeDeletionPreview,ScopeTableKind,ScopeTablePreview} from './type
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api${path}`, { credentials: 'same-origin', ...init })
   if (!response.ok) {
+    if (response.status === 404 && path.startsWith('/pdms-templates')) throw new Error('当前服务尚未加载模板管理，请重启本地服务后再试。')
     if (response.status === 404 && (path.includes('/annotation-issues') || path.includes('/pipelines?'))) throw new Error('后端尚未加载标注异常查询功能，请关闭旧服务窗口后重新运行 start.cmd，再刷新页面。')
     if (response.status === 404 && path.endsWith('/classify')) throw new Error('后端尚未加载预制划分功能，请先关闭旧服务窗口，再重新运行 start.cmd，并使用启动窗口显示的地址。')
     const body = await response.json().catch(() => ({ detail: '请求未完成，请检查后端服务。' }))
@@ -47,20 +48,34 @@ export const api = {
   scopeExport:async(scope:TreeScope,kind:string,operation_id?:string)=>{
     const response=await fetch('/api/workspace/export',{credentials:'same-origin',...json('POST',{scope,kind,operation_id})})
     if(!response.ok){const data=await response.json().catch(()=>({detail:'导出未完成。'}));throw new Error(data.detail||'导出未完成。')}
-    const name=kind==='material-errors'?'材质错误清单.xlsx':kind==='drawings'?'所选图纸.zip':({welds:'焊口表',valve:'阀门表',flange:'法兰表',support:'支架表'}[kind]||'表格')+'.csv'
+    const names: Record<string, string> = {
+      'welds-xlsx': '焊口表.xlsx', welds: '焊口表.csv', support: '支架表.csv', valve: '阀门表.csv', flange: '法兰表.csv',
+      'material-errors': '材质错误清单.xlsx', drawings: '所选图纸.zip',
+    }
     const url=URL.createObjectURL(await response.blob()),anchor=document.createElement('a')
-    anchor.href=url;anchor.download=name;document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
+    anchor.href=url;anchor.download=names[kind] || '表格.csv';document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
   },
   readPdms:async(id:string)=>{
-    const data=await request<{items:import('./types').PdmsPipeline[];source_format?:string}>(`/projects/${id}/pdms/read`,{method:'POST'})
+    const data=await request<{items:import('./types').PdmsPipeline[];source_format?:string;inventory_scope?:string}>(`/projects/${id}/pdms/read`,{method:'POST'})
     if(data.source_format!=='idf+plt+hit')throw new Error('当前服务仍使用旧版单 IDF 同步，请关闭旧服务窗口并重新运行 start.cmd，再读取 PDMS。')
     if(data.items.some(row=>!row.sync))throw new Error('当前服务尚未加载同步状态功能，请关闭旧服务窗口并重新运行 start.cmd，再读取 PDMS。')
+    if(data.inventory_scope!=='site-zone-pipe')throw new Error('当前服务尚未加载 PDMS 模型树，请关闭旧服务窗口并重新运行 start.cmd。')
     return data
   },
   pullPdms:(id:string,refs:string[])=>request<import('./types').PdmsPull>(`/projects/${id}/pdms/pull`,json('POST',{refs})),
   pdmsStatus:(id:string)=>request<{items:Record<string,import('./types').PdmsSync>}>(`/projects/${id}/pdms/status`),
   pdmsLog:(id:string,ref:string)=>`/api/projects/${id}/pdms/log?ref=${encodeURIComponent(ref)}`,
   workingIdf:(id:string)=>`/api/jobs/${id}/working-idf`,
+  pdmsProjects:(signal?:AbortSignal)=>request<{items:import('./types').InstalledPdmsProject[]}>('/pdms-projects',{signal}),
+  pdmsProjectTemplates: (project: string, signal?: AbortSignal) => request<{ items: { name: string }[] }>(`/pdms-templates/project?${new URLSearchParams({ project })}`, { signal }),
+  pdmsTemplates: (signal?: AbortSignal) => request<{ items: PdmsTemplate[] }>('/pdms-templates', { signal }),
+  uploadPdmsTemplate: (file: File) => {
+    const form = new FormData()
+    form.set('file', file)
+    return request<PdmsTemplate>('/pdms-templates', { method: 'POST', body: form })
+  },
+  pdmsTemplateFile: (id: string) => `/api/pdms-templates/${id}/file`,
+  deletePdmsTemplate: (id: string) => request<{ deleted: boolean }>(`/pdms-templates/${id}`, { method: 'DELETE' }),
   deletePipeline:(row:import('./types').TreePipeline)=>request<{deleted:boolean}>(`/jobs/${row.id}`,json('DELETE',{revision:row.revision})),
   profiles:()=>request<{items:import('./types').DrawingProfile[];templates:DrawingTemplate[]}>('/profiles'),
   profilePage:(search:string,status:string,page:number,limit:number,signal?:AbortSignal)=>request<PageData<import('./types').DrawingProfile>>(`/profiles?${new URLSearchParams({search,status,page:String(page),limit:String(limit)})}`,{signal}),
@@ -165,4 +180,6 @@ export const api = {
     request<Job>(`/jobs/${job.id}/welds/${weldId}`, json('PATCH', { revision: job.revision, ...value })),
   submit: (job: Job, action: 'restore' | 'render' | 'parse' | 'draw' | 'classify') => request<Job>(`/jobs/${job.id}/${action}`, json('POST', { revision: job.revision })),
   file: (job: Job, filename: string) => `/api/jobs/${job.id}/files/${encodeURIComponent(filename)}?revision=${job.revision}&updated=${encodeURIComponent(job.updated_at)}`,
+  drawingPreview: (job: Job, page: number, annotated: boolean, detail: boolean) =>
+    `/api/jobs/${job.id}/preview/${page}/image?${new URLSearchParams({annotated:String(annotated),detail:String(detail),revision:String(job.revision),updated:job.updated_at})}`,
 }

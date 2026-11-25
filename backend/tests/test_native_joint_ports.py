@@ -3,7 +3,8 @@ from dataclasses import replace
 
 from app.domain.models import Component, Hit, Pipeline, Plot, Sheet
 from app.domain.rules import WeldRules
-from app.services.locating import locate_welds
+from app.services.locating import continuous_axis, locate_welds
+from app.services.native_fitting_ports import locate_joined_fitting_ports
 from app.services.native_port_geometry import unit
 from app.services.native_reducer_ports import locate_reducer_ports
 from app.services.plot_symbols import has_dashed_butt_outline, native_weld_symbols
@@ -73,28 +74,77 @@ class JointPortVariantTests(unittest.TestCase):
                 locate_welds(model, [sheet], rows)
                 self.assertIsNone(rows[0]['location'])
 
-    def test_explicit_threaded_end_can_coincide_with_its_fitting_hit(self):
-        lower, upper = (0, 0, 14), (0, 0, 20)
-        fitting = Component('M', 95, 'misc', 1, 'FITTING', 'CHSW', 0,
-                            [lower, upper], 25, [(lower, upper)], end_types={1:'SW', 2:'SC'})
-        tube = Component('T', 100, 'pipe', 2, '', 'NONE', 0, [(0, 0, 0), lower], 25)
-        explicit = Component('W', 120, 'weld', 3, '', 'SC', 0, [upper], 25)
-        model = model_for(fitting, tube, explicit)
-        for opposite_glyph in (True, False):
-            with self.subTest(opposite_glyph=opposite_glyph):
-                lower_mark = socket(20, 16) if opposite_glyph else []
-                sheet = sheet_for([*lower_mark, *socket(20, 20)], 'FITTING', (20, 20))
+    def test_weld_neck_outline_reaches_both_ends_of_a_sparse_native_tube(self):
+        sealing, neck, end = (0, 0, 0), (0, 0, 40), (0, 0, 350)
+        model = model_for(
+            Component('F', 105, 'flange', 1, 'FLANGE', 'FLWN', 0, [sealing, neck], 50, [(sealing, neck)]),
+            Component('P', 100, 'pipe', 2, '', '', 0, [neck, end], 50),
+            Component('W', 120, 'weld', 3, '', 'BW', 0, [end], 50),
+        )
+        plate = [(40, 40), (38, 40), (38, 39.2), (42, 39.2), (42, 40), (40, 40)]
+        taper = [(38.6, 40), (39.5, 43), (40.5, 43), (41.4, 40)]
+        marks = [*filled_dot(40, 43), *filled_dot(40, 65)]
+        for has_neck in (True, False):
+            with self.subTest(has_neck=has_neck):
+                paths = [plate, *marks, [(40, 43), (40, 65)]]
+                if has_neck:
+                    paths.insert(1, taper)
+                sheet = sheet_for(paths, 'FLANGE', (39.1, 40))
                 rows, _ = build_welds(model, WeldRules(), boundaries=[], split_plan=[])
                 locate_welds(model, [sheet], rows)
-                thread = next(row for row in rows if row['kind'] == 'scw')
-                if opposite_glyph:
-                    self.assertEqual(thread['location']['method'], 'native-threaded-fitting-port')
-                    self.assertEqual((thread['location']['x_mm'], thread['location']['y_mm']), (20, 20))
+                ports = {tuple(row['xyz_mm']): row['location'] for row in rows}
+                if has_neck:
+                    self.assertEqual(ports[neck]['method'], 'native-weld-neck-flange-port')
+                    self.assertEqual(ports[neck]['y_mm'], 43)
+                    self.assertEqual(ports[end]['method'], 'native-terminal-axis-IDF-HIT')
+                    self.assertEqual(ports[end]['y_mm'], 65)
                 else:
-                    self.assertIsNone(thread['location'])
+                    self.assertIsNone(ports[neck])
+                    self.assertIsNone(ports[end])
+
+    def test_explicit_terminal_socket_glyph_requires_its_opposite_port(self):
+        lower, upper = (0, 0, 14), (0, 0, 20)
+        tube = Component('T', 100, 'pipe', 2, '', 'NONE', 0, [(0, 0, 0), lower], 25)
+        for end_type,method in (('SC','native-threaded-fitting-port'),('SW','native-socket-terminal-port')):
+            fitting = Component('M', 95, 'misc', 1, 'FITTING', 'CHSW', 0,
+                                [lower, upper], 25, [(lower, upper)], end_types={1:'SW', 2:end_type})
+            explicit = Component('W', 120, 'weld', 3, '', end_type, 0, [upper], 25)
+            model = model_for(fitting, tube, explicit)
+            for opposite_glyph in (True, False):
+                with self.subTest(end_type=end_type, opposite_glyph=opposite_glyph):
+                    lower_mark = socket(20, 16) if opposite_glyph else []
+                    sheet = sheet_for([*lower_mark, *socket(20, 20)], 'FITTING', (20, 20))
+                    rows, _ = build_welds(model, WeldRules(), boundaries=[], split_plan=[])
+                    locate_welds(model, [sheet], rows)
+                    terminal = next(row for row in rows if row['source'] == 'explicit')
+                    if opposite_glyph:
+                        self.assertEqual(terminal['location']['method'], method)
+                        self.assertEqual((terminal['location']['x_mm'], terminal['location']['y_mm']), (20, 20))
+                    else:
+                        self.assertIsNone(terminal['location'])
 
 
 class NativeStrokeLocatingTests(unittest.TestCase):
+    def test_connected_fittings_use_a_unique_weld_on_their_paper_axis(self):
+        start, joint, end = (0, 0, 0), (0, 100, 0), (0, 200, 0)
+        first = Component('A', 45, 'tee', 1, 'FIRST', 'TEBW', 0, [joint], 50, [(joint, start)])
+        second = Component('B', 45, 'tee', 2, 'SECOND', 'TEBW', 0, [joint], 50, [(joint, end)])
+        model = model_for(first, second)
+        left, right = (20, 20), (24, 40)
+        for axis, marks, expected in (([left, right], [(22, 30)], (22, 30)),
+                                      ([], [(22, 30)], None),
+                                      ([left, right], [(22, 30), (23, 35)], None)):
+            with self.subTest(axis=axis, marks=marks):
+                paths = [axis, *(path for x, y in marks for path in filled_dot(x, y))]
+                sheet = sheet_for(paths, 'FIRST', left)
+                sheet.hits.append(Hit('SECOND', 'SECOND', right))
+                rows, _ = build_welds(model, WeldRules(), boundaries=[], split_plan=[])
+                hits = {hit.reference: [hit] for hit in sheet.hits}
+                indexes = {1: (hits, native_weld_symbols(sheet.plot), (0, 0), True)}
+                locate_joined_fitting_ports(model, [sheet], rows, indexes, continuous_axis)
+                location = rows[0]['location']
+                self.assertEqual((location['x_mm'], location['y_mm']) if location else None, expected)
+
     def test_support_hit_is_corrected_by_its_bar_pair_and_continuous_tube(self):
         from app.services.components.build import build_objects
         from app.services.components.locating import locate_objects
@@ -137,8 +187,10 @@ class NativeStrokeLocatingTests(unittest.TestCase):
         first, second = (28, 25), (37, 34)
         inside_a, inside_b = (28, 31), (31, 34)
         strokes = [*filled_dot(*first), *filled_dot(*second), stem(first, inside_a), stem(inside_b, second)]
-        for has_curve, copies, expected in ((True, 1, 2), (False, 1, 0), (True, 2, 0)):
-            with self.subTest(has_curve=has_curve, sheets=copies):
+        for skey, has_curve, copies, expected in (('ELBW', True, 1, 2), ('ELBW', False, 1, 0), ('ELBW', True, 2, 0),
+                                                  ('ELSW', True, 1, 2), ('ELSW', False, 1, 0)):
+            with self.subTest(skey=skey, has_curve=has_curve, sheets=copies):
+                elbow.skey = skey
                 paths = [*strokes, curved_stroke(inside_a, (28, 34), inside_b)] if has_curve else strokes
                 sheet = sheet_for(paths, 'ELBOW', (23, 35))
                 pages = [sheet, replace(sheet, number=2)] if copies == 2 else [sheet]
@@ -201,3 +253,27 @@ class NativeStrokeLocatingTests(unittest.TestCase):
                     self.assertAlmostEqual(ports[upper]['location']['y_mm'], 41)
                 else:
                     self.assertIsNone(ports[upper]['location'])
+
+    def test_reducer_quadrilateral_uses_both_visible_weld_marks_and_axes(self):
+        lower, upper = (0, 0, 20), (0, 0, 40)
+        model = model_for(
+            Component('R', 55, 'reducer', 1, 'REDUCER', 'RCBW', 0, [lower, upper], 50, [(lower, upper)]),
+            Component('W', 120, 'weld', 2, '', 'BW', 0, [lower], 50),
+            Component('T', 100, 'pipe', 3, '', '', 0, [upper, (0, 0, 90)], 50),
+        )
+        outline = [(29.5, 35), (30.5, 35), (32, 41), (28, 41), (29.5, 35)]
+        strokes = [outline, *filled_dot(30, 35.5), *filled_dot(30, 41.5), [(30, 41), (30, 62)]]
+        for has_axis in (True, False):
+            with self.subTest(has_axis=has_axis):
+                paths = [*strokes, [(30, 33), (30, 35)]] if has_axis else strokes
+                sheet = sheet_for(paths, 'REDUCER', (29.1, 38))
+                rows, _ = build_welds(model, WeldRules(), boundaries=[], split_plan=[])
+                locate_welds(model, [sheet], rows)
+                ports = {tuple(row['xyz_mm']): row['location'] for row in rows}
+                if has_axis:
+                    self.assertEqual(ports[lower]['method'], 'native-reducer-outline-ports')
+                    self.assertEqual(ports[lower]['y_mm'], 35.5)
+                    self.assertEqual(ports[upper]['y_mm'], 41.5)
+                else:
+                    self.assertIsNone(ports[lower])
+                    self.assertIsNone(ports[upper])

@@ -5,31 +5,59 @@ import math
 from app.domain.geometry import interpolate, point_key, projection, subtract
 from app.services.native_joint_ports import DIRECT_HIT_METHODS
 from app.services.native_port_geometry import outward_axis_evidence, unit
+from app.services.plot_symbols import cross
 from app.services.port_matching import compatible_symbol
 
 
+def taper_edges(path):
+    if len(path) == 6 and len(set(path)) == 5:
+        first = path[1], path[4]
+        if math.dist(interpolate(*first, .5), path[0]) <= .15:
+            yield first, (path[2], path[3])
+    elif len(path) == 5 and len(set(path)) == 4:
+        for index in (0, 1):
+            first, last = path[index:index+2], path[index+2:index+4]
+            directions = [unit(subtract(*edge)) for edge in (first, last)]
+            if all(directions) and abs(cross(*directions)) <= .14:
+                yield first, last
+
+
+def mark_on_face(symbol, face, direction, *, quadrilateral):
+    point = symbol['point']
+    if math.dist(point, face) < .24:
+        return True
+    # In this outline style the filled mark can be drawn to one side of the
+    # face without its bounding-box centre lying on the actual pipe end.
+    if not quadrilateral or 'bounds' not in symbol:
+        return False
+    left, bottom, right, top = symbol['bounds']
+    return (left <= face[0] <= right and bottom <= face[1] <= top
+            and abs(cross(subtract(point, face), direction)) <= .24
+            and math.dist(point, face) <= .85)
+
+
 def face_pairs(plot, symbols):
-    marks = [s['point'] for s in symbols if compatible_symbol(s, 'bw')]
+    marks = [s for s in symbols if compatible_symbol(s, 'bw')]
     for path in plot.paths:
-        if len(path) != 6 or path[0] != path[-1] or len(set(path)) != 5:
+        if len(path) not in (5, 6) or path[0] != path[-1]:
             continue
-        sizes = math.dist(path[1], path[4]), math.dist(path[2], path[3])
-        large, small = max(sizes), min(sizes)
-        if not .4 <= small < large <= 8 or large < small*1.45:
-            continue
-        first = interpolate(path[1], path[4], .5)
-        last = interpolate(path[2], path[3], .5)
-        if math.dist(first, path[0]) > .15 or not 2 <= math.dist(first, last) <= 15:
-            continue
-        direction = unit(subtract(last, first))
-        opposite = tuple(-v for v in direction)
-        pairs = [[p for p in marks if math.dist(p, face) < .24] for face in (first, last)]
-        if not all(len(options) == 1 for options in pairs):
-            continue
-        first_mark, last_mark = pairs[0][0], pairs[1][0]
-        if (outward_axis_evidence(plot, first_mark, opposite)
-                and outward_axis_evidence(plot, last_mark, direction)):
-            yield first_mark, last_mark
+        for first_edge, last_edge in taper_edges(path):
+            small, large = sorted((math.dist(*first_edge), math.dist(*last_edge)))
+            if not .4 <= small < large <= 8 or large < small*1.45:
+                continue
+            first, last = interpolate(*first_edge, .5), interpolate(*last_edge, .5)
+            if not 2 <= math.dist(first, last) <= 15:
+                continue
+            direction = unit(subtract(last, first))
+            if len(path) == 5 and abs(cross(unit(subtract(*first_edge)), direction)) < .65:
+                continue
+            options = [[s['point'] for s in marks if mark_on_face(s, face, direction, quadrilateral=len(path) == 5)]
+                       for face in (first, last)]
+            if not all(len(points) == 1 for points in options):
+                continue
+            if (outward_axis_evidence(plot, first, tuple(-v for v in direction))
+                    and outward_axis_evidence(plot, last, direction)):
+                yield options[0][0], options[1][0]
 
 
 def paper_point(location):

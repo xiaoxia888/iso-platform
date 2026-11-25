@@ -7,6 +7,8 @@ __pycache__/
 .env
 /data/
 /output/
+/desktop/bin/
+/desktop/obj/
 /tmp/
 /tmp-*/
 /tmp-*.txt

@@ -7,7 +7,6 @@ from pathlib import Path
 import shutil
 import tempfile
 import uuid
-import zipfile
 
 from app.domain.models import InputError
 from app.domain.location_state import end_weld_ids
@@ -19,6 +18,7 @@ from app.engines.pipe_cuts import CUT_PROTOCOL, embed_pipe_cuts, native_cuts_mat
 from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
 from app.services.prefabrication import public_report
+from app.services.drawing_delivery import DELIVERY_FORMAT, write_delivery
 
 
 def record_event(job, message):
@@ -91,36 +91,10 @@ def render_job(service, job, renderer):
     cut_report = {'protocol':CUT_PROTOCOL, 'welds':cuts,
                   'native_files_contain_cuts':not cuts or (job['mode']=='restore' and native_cuts_match(job))}
     (destination/'pipe-cuts.json').write_text(json.dumps(cut_report, ensure_ascii=False, indent=2),encoding='utf-8')
-    result['files'].extend(['drawing.idf','pipe-cuts.json'])
+    result['files'].extend(['drawing.idf','pipe-cuts.json','delivery.zip'])
     result['pipe_cuts'] = {'count':len(cuts),'native':cut_report['native_files_contain_cuts']}
-    with zipfile.ZipFile(destination/'delivery.zip', 'a', zipfile.ZIP_DEFLATED) as archive:
-        archive.write(destination/'drawing.idf','drawing.idf')
-        archive.write(destination/'pipe-cuts.json','pipe-cuts.json')
-        archive.write(directory/'source.idf', 'inputs/source.idf')
-        if job['mode']=='restore':
-            archive.write(destination/'drawing.idf','native/drawing.idf')
-        for path in sorted(Path(job['bundle_dir']).iterdir()):
-            if path.suffix.lower() in {'.plt', '.hit', '.pdf', '.dxf'}:
-                archive.write(path, 'inputs/'+path.name)
-                if job['mode']=='restore':
-                    archive.write(path, 'native/'+path.name)
-        if job.get('engine_audit'):
-            archive.writestr('inputs/engine-audit.json', json.dumps(job['engine_audit'], ensure_ascii=False, indent=2))
-        if job.get('table_import_id'):
-            original=service.store.root/'weld-imports'/job['table_import_id']/'source.csv'
-            if original.is_file():archive.write(original,'inputs/imported-welds.csv')
-            else:
-                import csv,io
-                from app.domain.weld_table import FIELDS
-                stream=io.StringIO(newline='');writer=csv.writer(stream);writer.writerow(FIELDS)
-                for row in job['imported_rows']:writer.writerow([row['cells'].get(c,'') for c in FIELDS])
-                archive.writestr('inputs/imported-welds.csv',stream.getvalue().encode('utf-8-sig'))
-        if job.get('component_table_overrides'):
-            import io
-            from app.services.components.tables import write_table
-            for kind,value in job['component_table_overrides'].items():
-                stream=io.StringIO(newline='');write_table(stream,kind,deepcopy(value['rows']),round_trip=True)
-                archive.writestr(f'inputs/imported-{kind}s.csv',stream.getvalue().encode('utf-8-sig'))
+    write_delivery(service.store.root, destination/'delivery.zip', [dict(job, artifact_dir=str(destination))])
+    result['delivery_format'] = DELIVERY_FORMAT
     job.update(artifact_dir=str(destination), artifacts=result['files'], result=result,
                status='review' if result['issues'] or job['warnings'] else 'completed')
     record_event(job, f'已生成 {result["pages"]} 页图纸，标注 {result["annotated"]} 个焊口、{result.get("component_annotations",0)} 个元件编号。')

@@ -14,6 +14,15 @@ class ProjectSelection(Revision):
     project_id: str = Field(min_length=1,max_length=100)
 
 
+@router.get('/pdms-projects')
+def pdms_projects(request: Request):
+    from app.engines.pdms import validate_install
+    from app.engines.pdms_environment import installed_projects
+
+    install = request.app.state.jobs.settings.value.get('install')
+    return {'items': installed_projects(validate_install(install)) if install else []}
+
+
 @router.get('/projects')
 def projects(request: Request, page: int | None=Query(default=None,ge=1), limit: int=Query(default=10,ge=1,le=100), search: str='', status: Literal['all','enabled','disabled']='all', include_deleted: bool=False):
     service=request.app.state.jobs
@@ -56,8 +65,11 @@ def read(project_id:str,request:Request):
     service=request.app.state.jobs
     project=service.projects.get(project_id)
     rows=inspect(service,project)
-    states=PdmsSyncState(service.store,project).listing(rows)
-    return {'items':[dict(row,sync=states[row['ref']]) for row in rows], 'source_format':'idf+plt+hit'}
+    state=PdmsSyncState(service.store,project)
+    state.reconcile_removed()
+    states=state.listing(rows)
+    return {'items':[dict(row,sync=states[row['ref']]) for row in rows],
+            'source_format':'idf+plt+hit', 'inventory_scope':'site-zone-pipe'}
 
 @router.get('/projects/{project_id}/pdms/status')
 def pdms_status(project_id:str,request:Request):

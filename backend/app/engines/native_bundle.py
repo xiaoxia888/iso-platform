@@ -4,50 +4,79 @@ from pathlib import Path
 import re
 
 from app.domain.models import InputError
-from app.engines.diagnostics import native_diagnostics
-from app.engines.localized_text import normalize_pdf_pages
+from app.engines.diagnostics import native_diagnostics, pdms_error, read_engine_log
 from app.parsers.idf import parse_idf
 from app.services.bundles import pair_sheets
 
+DETAIL_MARKER = 'PDMS_ISO_DETAIL_'
+DISCONNECTED_BRANCH = re.compile(r'\(33:195\)\s+BRANCH\s+(\S+)\s+is not in the network', re.I)
 
-def export_macro(pipeline: str, options: Path, directory: Path) -> str:
-    if not re.fullmatch(r'/[-\w/!.]+', pipeline):
+
+def detail_commands(pipeline: str, options: Path, directory: Path, reference: str | None, *, branch=False) -> str:
+    if reference is not None and not re.fullmatch(r'=\d+/\d+', reference, flags=re.ASCII):
+        raise InputError('PDMS 对象引用无效，请重新读取模型树。')
+    if reference is None and not re.fullmatch(r'/[-\w/!.]+', pipeline):
         raise InputError('当前管线名称不支持原生导出。')
+    target = reference or pipeline
+    mode = 'BRANCH' if branch else 'PIPE'
     return (f'TTFONT INIT\n$M "{options.as_posix()}"\n'
-            'MARK DETAIL OFF\nMARK REVISION OFF\n'
+            'MARK DETAIL OFF\nMARK REVISION OFF\nMARK IGNORE ON\nREPEATABILITY OFF\n'
             f'FILE AND DXF PDF "{directory.as_posix()}/drawing" SINGLE\n'
+            'FILE SET PDF NOVIEW\n'
+            f'MESSAGEFILENAME "{directory.as_posix()}/isodraft-messages.txt" OVERWRITE\n'
             'HYPERPLANT ON\n'
             f'TRANSFERFILENAME "{directory.as_posix()}/drawing.idf"\n'
-            f'DETAIL PIPE {pipeline}\nFINISH\n')
+            f'DETAIL {mode} {target}\n')
+
+
+def export_macro(pipeline: str, options: Path, directory: Path, *, reference: str | None = None, branch=False) -> str:
+    return detail_commands(pipeline, options, directory, reference, branch=branch) + 'FINISH\n'
+
+
+def export_batch_macro(options, targets, *, branch=False):
+    commands = []
+    for index, (row, directory) in enumerate(targets):
+        commands.append(f'$P {DETAIL_MARKER}{index}\n')
+        commands.append(detail_commands(row['name'], options, directory, row['ref'], branch=branch))
+        # DETAIL can raise a native error and abort a macro even with exit code 0.
+        # Its diagnostics stay in the current pipe's log when processing continues.
+        commands.append('HANDLE ANY\n$P DETAIL_RETURNED_ERROR\nENDHANDLE\n')
+    commands.append(f'$P {DETAIL_MARKER}END\nFINISH\n')
+    return ''.join(commands)
+
+
+def export_log_sections(path):
+    if not path.is_file():
+        return {}
+    sections = re.split(rf'(?m)^{DETAIL_MARKER}(\d+|END)[ \t]*\r?$', path.read_text(encoding='utf-8'))
+    return {int(marker): sections[0] + log.lstrip('\r\n')
+            for marker, log in zip(sections[1::2], sections[2::2]) if marker != 'END'}
 
 
 def collect_bundle(directory: Path, pipeline: str):
     source = directory/'drawing.idf'
-    log_path = directory/'engine.log'
-    log = log_path.read_text(encoding='utf-8') if log_path.is_file() else ''
+    log = read_engine_log(directory)
     issues = []
     missing_detail = re.findall(r'\(33:177\)\s+Cannot get DETAIL info\. on SPCOM(?:PONENT)?\s+(\S+)', log, re.I)
-    disconnected = re.findall(r'\(33:195\)\s+BRANCH\s+(\S+)\s+is not in the network', log, re.I)
+    disconnected = DISCONNECTED_BRANCH.findall(log)
     if missing_detail:
         issues.append('目录元件缺少 DETAIL 出图数据（33:177）：'+ '、'.join(dict.fromkeys(missing_detail)))
     if disconnected:
         issues.append('支路不在连接网络中（33:195）：'+ '、'.join(dict.fromkeys(disconnected)))
     if issues:
-        raise InputError('PDMS 原生出图不完整，未同步。'+'；'.join(issues)+'。请在 PDMS 中复核目录及连接关系。')
+        raise pdms_error('PDMS 原生出图不完整。'+'。'.join(issues)+'。', log)
     if not source.is_file() or not source.stat().st_size:
-        raise InputError('PDMS 未导出有效 IDF，未同步管线。')
+        raise pdms_error('PDMS 未导出有效 IDF，未同步管线。', log)
     if 'Plotted' not in log or pipeline not in log:
-        raise InputError('PDMS 未完成原生出图，未同步管线；请检查原生出图选项、字体和图框资源。')
+        raise pdms_error('PDMS 未完成原生出图，未同步管线。', log)
     warnings = native_diagnostics(log)
     if re.search(r'ERROR opening underlay plotfile|The underlay option has been switched off', log, re.I):
-        raise InputError('原项目图框底图不可用，未同步缺少底图的图纸；请检查 PDMS 原生出图选项和图框路径。')
+        raise pdms_error('原项目图框底图不可用，未同步缺少底图的图纸。', log)
     model = parse_idf(source.read_bytes())
     if model.name.lstrip('/').casefold() != pipeline.lstrip('/').casefold():
         raise InputError('PDMS 导出的 IDF 不属于选中管线，未同步。')
     if not list(directory.glob('*.plt')) or not list(directory.glob('*.hit')):
-        raise InputError('PDMS 未导出完整的 PLT／HIT，未改用单 IDF 重绘；请检查原生出图选项。')
-    # Bound native PDFs are split per sheet; PLT, HIT and IDF remain byte-for-byte.
-    normalize_pdf_pages(directory)
+        raise pdms_error('PDMS 未导出完整的 PLT／HIT，未同步管线。', log)
     sheets = pair_sheets(directory, model.name)
     allowed = {'.plt', '.hit', '.pdf'}
     files = [(source.name, source.read_bytes())] + [(path.name, path.read_bytes()) for path in sorted(directory.iterdir()) if path.is_file() and path.suffix.lower() in allowed]

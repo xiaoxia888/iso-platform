@@ -72,7 +72,7 @@ class ComponentWorkflowTests(TestCase):
             self.assertEqual(csv.status_code,200);self.assertIn('V-MANUAL',csv.text)
             self.assertEqual(len(csv.text.splitlines()[0].lstrip('\ufeff').split(',')),8)
             with zipfile.ZipFile(jobs.artifact(key,'delivery.zip')) as archive:
-                self.assertTrue({'valves.csv','flanges.csv','supports.csv'}.issubset(archive.namelist()))
+                self.assertEqual(set(archive.namelist()), {'TEST/TEST.idf', 'TEST/TEST_Sht_1.plt', 'TEST/TEST_Sht_1.hit', 'TEST/TEST.pdf'})
             issue=client.get(f'/api/tasks/{task["id"]}/annotation-issues?object_type=valve&code=unlocated').json()
             self.assertEqual(issue['filtered'],0)
 

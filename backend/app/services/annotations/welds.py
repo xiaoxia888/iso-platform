@@ -26,8 +26,9 @@ def weld_objects(job):
         def add(code,reason,severity='error'):
             issues.append({'code':code,'reason':reason,'severity':severity})
         if not awaiting and not updating and not location:
-            if state=='ambiguous':add('ambiguous','当前图页存在多个候选位置，无法可靠确定焊口归属。')
-            else:add('unlocated','未在当前图页中找到可靠的焊口位置，请核对配套定位信息或人工定位。')
+            reason = row.get('location_recovery_issue')
+            if state=='ambiguous':add('ambiguous',reason or '当前图页存在多个候选位置，无法可靠确定焊口归属。')
+            else:add('unlocated',reason or '未在当前图页中找到可靠的焊口位置，请核对配套定位信息或人工定位。')
         if location and not pending_number:
             if result:
                 # Legacy complete counts can confirm labels; partial legacy

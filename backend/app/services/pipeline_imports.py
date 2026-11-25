@@ -70,7 +70,7 @@ def related_entries(service, drafts, retired):
                 if record.get('peer'):
                     peers.add(record['peer']['job_id'])
             for key in peers:
-                previous_peers[key].add(context[2])
+                previous_peers[key].add(named(old['name']))
     candidates = [row for row in pipeline_references(service.store, project) if row['id'] not in retired]
     contexts = set(requested).union((project, row['zone_id'], named(row['name'])) for row in candidates)
     by_name, by_target = defaultdict(set), defaultdict(set)
@@ -100,7 +100,7 @@ def related_entries(service, drafts, retired):
     return related, contexts
 
 
-def assemble_import(service, drafts, *, on_error=None, on_progress=None):
+def assemble_import(service, drafts, *, on_error=None, on_progress=None, on_locating=None):
     """Build unpublished rows and retry plans if a partial import drops a pipe."""
     from app.services.jobs import event
 
@@ -144,6 +144,16 @@ def assemble_import(service, drafts, *, on_error=None, on_progress=None):
                     for draft in dependencies or pending:
                         failures[draft.job['id']] = error
         if not failures:
+            if len(new_jobs) == 1:
+                from app.services.paired_weld_recovery import recover_pipeline
+                job = new_jobs[0]
+                on_start = (lambda: on_locating(job['name'], 0, 1)) if on_locating else None
+                recover_pipeline(service, job, on_start)
+            else:
+                # Drawing already verifies unresolved welds on demand with the configured engine.
+                for job in new_jobs:
+                    if job['mode'] == 'paired' and job['summary']['located'] < job['summary']['welds']:
+                        event(job, '已使用原图定位，未定位焊口将在生成图纸时尝试校核。')
             return new_jobs, changed
         if on_error is None:
             raise next(iter(failures.values()))

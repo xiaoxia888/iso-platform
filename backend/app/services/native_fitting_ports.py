@@ -208,6 +208,50 @@ def dashed_tee_run(directions, choices, hit, strokes, known):
         yield (point, opposite) if fixed == 0 else (opposite, point)
 
 
+def locate_joined_fitting_ports(model, sheets, welds, sheet_indexes, axis_check):
+    """Use both HITs on a straight fitting-to-fitting joint rendered at a schematic angle."""
+    parts = {part.id: part for part in model.components}
+    for row in welds:
+        if row.get('location') or row['kind'] != 'bw' or row['source'] != 'connection':
+            continue
+        if any(candidate.get('method') in DIRECT_HIT_METHODS for candidate in row['location_candidates']):
+            continue
+        joined = [parts[key] for key in row['component_ids']]
+        if len(joined) != 2 or any(part.kind not in {'tee', 'cross'} or not part.reference or not part.segments
+                                  for part in joined):
+            continue
+        a, b = joined
+        if a.reference == b.reference:
+            continue
+        centers = [part.segments[0][1] for part in joined]
+        gap, fraction = segment_distance(row['xyz_mm'], *centers)
+        if gap > .15 or not 0 < fraction < 1:
+            continue
+        choices = {}
+        for sheet in sheets:
+            hits, symbols, offset, verified = sheet_indexes[sheet.number]
+            first, second = hits.get(a.reference, []), hits.get(b.reference, [])
+            if not verified or len(first) != 1 or len(second) != 1:
+                continue
+            start, end = [tuple(p+d for p, d in zip(values[0].point, offset)) for values in (first, second)]
+            if not axis_check(sheet.plot, start, end):
+                continue
+            for symbol in symbols:
+                if not compatible_symbol(symbol, row['kind']):
+                    continue
+                point = symbol['point']
+                gap, fraction = segment_distance(point, start, end)
+                if gap > .18 or not 0 < fraction < 1 or min(math.dist(point, start), math.dist(point, end)) < 1:
+                    continue
+                choices[sheet.number, *point_key(point)] = {
+                    'page': sheet.number, 'x_mm': point[0], 'y_mm': point[1],
+                    'method': 'native-joined-fitting-axis', 'references': [a.reference, b.reference],
+                }
+        if len(choices) == 1:
+            location = next(iter(choices.values()))
+            row.update(location=location, location_status='located', location_candidates=[location])
+
+
 def locate_fitting_ports(model, sheets, welds, sheet_indexes, *, blocked=(), overlapping_only=False):
     by_part = defaultdict(list)
     occupied = defaultdict(list)
@@ -266,7 +310,10 @@ def locate_fitting_ports(model, sheets, welds, sheet_indexes, *, blocked=(), ove
                 options = []
                 for symbol in symbols:
                     p = symbol['point']
-                    if math.dist(p, hit) > 41 or not compatible_symbol(symbol, row['kind']):
+                    # Some native plots draw socket elbows with the same filled glyph as butt welds.
+                    # Only accept it here, where both arms must join the same verified curve.
+                    socket_dot = match is elbow_ports and row['kind'] == 'sw' and symbol['kind'] == 'native-filled-butt-symbol'
+                    if math.dist(p, hit) > 41 or not (socket_dot or compatible_symbol(symbol, row['kind'])):
                         continue
                     if known and (known['page'] != sheet.number or math.dist(p, (known['x_mm'], known['y_mm'])) > .2):
                         continue

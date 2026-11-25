@@ -56,6 +56,33 @@ class PartialImportTests(unittest.TestCase):
             expected='P1_Sht_1.hit' if pipe['name']=='P10' else 'P10_Sht_1.hit'
             self.assertEqual(hit['source_path'],expected)
 
+    def test_component_references_distinguish_exported_branch_from_parent_pages(self):
+        files = [
+            ('MAIN.idf', idf().replace(b'TEST', b'MAIN')),
+            ('BRANCH.idf', idf().replace(b'TEST', b'BRANCH').replace(b'1/1', b'2/1')),
+            ('MAIN_Sht_1.hit', b"20 30 =1/1 'WELD of BRANCH /MAIN/B1'\n"),
+            ('MAIN_Sht_2.hit', b''),
+            ('BRANCH_Sht_1.hit', b"20 30 =2/1 'WELD of BRANCH /MAIN/B2'\n"),
+            ('1_MAIN_Sht_1.plt', plt()),
+            ('2_MAIN_Sht_2.plt', plt()),
+            ('3_BRANCH_Sht_1.plt', plt()),
+        ]
+        result = self.upload(files)
+        self.assertEqual((result['report']['imported'], result['report']['failed']), (2, 0), result['report'])
+        store = self.client.app.state.jobs.store
+        jobs = {row['name']: store.get(row['id']) for row in result['task']['pipelines']}
+        self.assertEqual([(page['number'], page['hit_count']) for page in jobs['MAIN']['pages']], [(1, 1), (2, 0)])
+        self.assertEqual([file['path'] for file in jobs['BRANCH']['source_files'] if file['name'].endswith('.hit')],
+                         ['BRANCH_Sht_1.hit'])
+
+    def test_actual_duplicate_reports_both_same_page_hits(self):
+        result = self.upload([*bundle(), ('TEST_Sht_01.hit', b"25 30 =1/1 'WELD'\n")])
+        self.assertEqual(result['report']['imported'], 0)
+        file = self.client.get(f"/api/task-imports/{result['report']['id']}/failures.csv").content.decode('utf-8-sig')
+        self.assertIn('第 1 页有多份 HIT', file)
+        self.assertIn('TEST_Sht_1.hit', file)
+        self.assertIn('TEST_Sht_01.hit', file)
+
     def test_all_failed_returns_report_without_new_task_or_replacing_old(self):
         good=self.upload(bundle());before=good['task']['pipelines'][0]['id']
         bad=self.upload([('TEST.idf',idf()),('TEST_Sht_1.hit',b'')])

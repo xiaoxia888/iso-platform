@@ -1,8 +1,10 @@
 import csv
 import io
 import tempfile
+import zipfile
 from pathlib import Path
 from unittest import TestCase
+from xml.etree import ElementTree as ET
 from fastapi.testclient import TestClient
 from app.main import create_app
 from app.services.projects import ProjectInput
@@ -10,7 +12,7 @@ from app.services.workspace_scope import Scope, selected_ids
 from app.services.segmentation import segment_job
 from app.domain.models import InputError
 from app.domain.materials import MaterialInput
-from tests.fixtures import bundle, geometry, idf
+from tests.fixtures import bundle, connected_idfs, geometry, idf
 
 
 class WorkspaceScopeTests(TestCase):
@@ -58,6 +60,37 @@ class WorkspaceScopeTests(TestCase):
         self.assertEqual({a['id'],b['id']},set(value['job_ids']))
         self.assertEqual([r['id'] for r in value['items']],[a['id']])
         self.assertNotIn(other['id'],value['job_ids'])
+
+    def test_excel_weld_export_keeps_materials_and_highlights_all_cross_line_cells(self):
+        source_a, source_b = connected_idfs()
+        a = self.pipe('A', data=source_a)
+        b = self.pipe('B', data=source_b)
+        self.service.number_welds_batch([a['id'], b['id']])
+        scope = Scope(project_id='default', kind='pipelines', job_ids=[a['id'], b['id']]).model_dump()
+        response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds-xlsx'})
+        self.assertEqual(response.status_code, 200, response.text if not response.is_success else '')
+        self.assertTrue(response.headers['content-type'].endswith('spreadsheetml.sheet'))
+        ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+        with zipfile.ZipFile(io.BytesIO(response.content)) as workbook:
+            sheet = ET.fromstring(workbook.read('xl/worksheets/sheet1.xml'))
+            styles = ET.fromstring(workbook.read('xl/styles.xml'))
+        rows = [list(row) for row in sheet.findall('s:sheetData/s:row', ns)]
+
+        def values(row):
+            return [''.join(cell.itertext()) for cell in row]
+
+        fields = values(rows[0])
+        interface, peer = (fields.index(name) for name in ('接口类型', '相邻管线号'))
+        cross, = [row for row in rows[1:] if values(row)[interface] == '跨线口']
+        cells = values(cross)
+        self.assertEqual(cells[peer], 'B')
+        for field in ('焊接材料1', '焊接材料2'):
+            self.assertEqual(cells[fields.index(field)], 'P-CS')
+        self.assertEqual({cell.get('s') for cell in cross}, {'2'})
+        self.assertTrue(any(all(cell.get('s') == '0' for cell in row) for row in rows[1:]))
+        self.assertEqual(styles.find('s:fills/s:fill/s:patternFill/s:fgColor', ns).get('rgb'), 'FFEAF3FF')
+        self.assertEqual(sheet.find('s:autoFilter', ns).get('ref'), f'A1:Z{len(rows)}')
+        self.assertEqual(self.client.get(f'/api/jobs/{a["id"]}/welds.xlsx').status_code, 200)
 
     def test_unknown_material_does_not_block_drawing_and_segmentation_records_component_errors(self):
         unknown=idf(length=25000).replace(b'TEST',b'UNKNOWN').replace(b'CS',b'ZZ')

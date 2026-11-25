@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -14,8 +14,10 @@ from pydantic import ValidationError
 
 from app.api.schemas import ClassificationBatch, EngineSettings, Revision, RuleUpdate, TemplateUpdate, WeldUpdate
 from app.domain.models import ConflictError, InputError
+from app.domain.file_names import pipeline_stem
 from app.identity import APP_TITLE, SERVICE_ID
-from app.rendering.export import write_weld_table
+from app.rendering.export import weld_workbook, write_weld_table
+from app.rendering.workbook import XLSX_MEDIA_TYPE
 from app.services.jobs import Jobs, public_job
 from app.api.project_routes import router as project_router
 from app.api.material_routes import router as material_router
@@ -31,11 +33,12 @@ from app.services.tasks import DrawingTasks
 from app.services.drawing_tree import DrawingTree
 from app.api.drawing_tree_routes import router as drawing_tree_router
 from app.api.profile_routes import router as profile_router
+from app.api.pdms_template_routes import router as pdms_template_router
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def create_app(data_root=None, start_worker=True, frontend_root=None):
+def create_app(data_root=None, start_worker=True, frontend_root=None, *, initial_configuration=None):
     # Windows registry associations can incorrectly override .js as text/plain.
     for extension, content_type in {'.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
                                     '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.pdf': 'application/pdf',
@@ -43,7 +46,8 @@ def create_app(data_root=None, start_worker=True, frontend_root=None):
         mimetypes.add_type(content_type, extension)
     @asynccontextmanager
     async def lifespan(application):
-        application.state.jobs = Jobs(Path(data_root or os.environ.get('PDMS_ISO_DATA', PROJECT_ROOT/'data')), start_worker=start_worker)
+        root = Path(data_root or os.environ.get('PDMS_ISO_DATA', PROJECT_ROOT/'data'))
+        application.state.jobs = Jobs(root, start_worker=start_worker, initial_configuration=initial_configuration)
         from app.services.import_progress import recover
         recover(application.state.jobs.store)
         application.state.tasks = DrawingTasks(application.state.jobs)
@@ -64,6 +68,7 @@ def create_app(data_root=None, start_worker=True, frontend_root=None):
     app.include_router(component_router)
     app.include_router(drawing_tree_router)
     app.include_router(profile_router)
+    app.include_router(pdms_template_router)
 
     @app.get('/api/capabilities')
     def capabilities():
@@ -190,6 +195,13 @@ def create_app(data_root=None, start_worker=True, frontend_root=None):
     def preview(job_id: str, page: int, request: Request):
         return Response(request.app.state.jobs.preview(job_id, page), media_type='image/svg+xml')
 
+    @app.get('/api/jobs/{job_id}/preview/{page}/image')
+    def workbench_preview(job_id: str, page: int, request: Request, annotated: bool = False, detail: bool = False):
+        from app.services.drawing_previews import preview_image
+        job = request.app.state.jobs.store.get(job_id)
+        data, media_type = preview_image(job, page, annotated=annotated, detail=detail)
+        return Response(data, media_type=media_type, headers={'Cache-Control': 'private, max-age=300'})
+
     @app.get('/api/jobs/{job_id}/welds.csv')
     def weld_csv(job_id: str, request: Request):
         jobs = request.app.state.jobs
@@ -199,14 +211,33 @@ def create_app(data_root=None, start_worker=True, frontend_root=None):
             data = path.read_bytes()
         return Response(data, media_type='text/csv; charset=utf-8', headers={'Content-Disposition': 'attachment; filename="welds.csv"'})
 
+    @app.get('/api/jobs/{job_id}/welds.xlsx')
+    def weld_excel(job_id: str, request: Request):
+        job = request.app.state.jobs.store.get(job_id)
+        return Response(weld_workbook(job['welds']), media_type=XLSX_MEDIA_TYPE,
+                        headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
+
     @app.get('/api/jobs/{job_id}/working-idf')
     def working_idf(job_id: str, request: Request):
-        return Response(request.app.state.jobs.working_idf(job_id),media_type='application/octet-stream',
-                        headers={'Content-Disposition':'attachment; filename="drawing.idf"'})
+        service = request.app.state.jobs
+        name = pipeline_stem(service.store.get(job_id)['name']) + '.idf'
+        return Response(service.working_idf(job_id),media_type='application/octet-stream',
+                        headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name)})
+
+    @app.get('/api/jobs/{job_id}/pages/{number}/pdf')
+    def download_page_pdf(job_id: str, number: int, request: Request):
+        from app.services.drawing_delivery import page_pdf
+        job = request.app.state.jobs.store.get(job_id)
+        name = f'{pipeline_stem(job["name"])}_{number}.pdf'
+        return Response(page_pdf(job, number), media_type='application/pdf',
+                        headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote(name)})
 
     @app.get('/api/jobs/{job_id}/files/{filename}')
     def download(job_id: str, filename: str, request: Request):
-        return FileResponse(request.app.state.jobs.artifact(job_id, filename), filename=filename)
+        service = request.app.state.jobs
+        path = service.artifact(job_id, filename)
+        name = pipeline_stem(service.store.get(job_id)['name']) + '.pdf' if filename == 'drawing.pdf' else filename
+        return FileResponse(path, filename=name)
 
     distribution = Path(frontend_root) if frontend_root is not None else PROJECT_ROOT/'frontend/dist'
     if distribution.is_dir():

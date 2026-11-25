@@ -1,9 +1,7 @@
-"""Assemble versioned batch deliveries while retaining each pipeline's own audit."""
+"""Assemble versioned drawing deliveries and individually downloadable reports."""
 import json
 from pathlib import Path
-import re
 import uuid
-import zipfile
 
 import pymupdf
 
@@ -12,6 +10,7 @@ from app.services.storage import timestamp
 from app.services.annotations.catalog import project_objects,combine_summaries
 from app.services.annotations.query import write_issue_rows
 from app.services.components.tables import export_tables
+from app.services.drawing_delivery import DELIVERY_FORMAT, delivery_jobs, write_delivery
 
 
 def result_versions(jobs):
@@ -21,12 +20,11 @@ def result_versions(jobs):
 def export_task(root, task, jobs, *, category='tasks'):
     output = Path(root)/category/task['id']/'outputs'/f'r{task["revision"]}-{uuid.uuid4().hex[:8]}'
     output.mkdir(parents=True, exist_ok=False)
-    valid = [job for job in jobs if job.get('result') and job.get('artifact_dir') and job['status'] in {'completed','review'}]
+    valid = delivery_jobs(jobs)
     summary = {'task_id': task['id'], 'revision': task['revision'], 'created_at': timestamp(),
                'pipelines': [{'job_id':job['id'],'pipeline':job['name'],'source':job.get('source_path',''),
                               'status':job['status'],'error':job.get('error',''),'result':job.get('result')}
                              for job in jobs]}
-    (output/'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
     write_weld_table(output/'welds.csv', [row for job in jobs for row in job['welds']])
     projections=[project_objects(job) for job in jobs]
     annotation=combine_summaries(summary for _,summary in projections)
@@ -49,14 +47,9 @@ def export_task(root, task, jobs, *, category='tasks'):
             combined.set_metadata({'title': task.get('title') or '管道出图任务', 'subject': '管道出图汇总'})
             combined.save(output/'drawing.pdf', deflate=True, garbage=4)
         files.insert(0, 'drawing.pdf')
-    with zipfile.ZipFile(output/'delivery.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-        for name in files:
-            if name != 'delivery.zip':archive.write(output/name, name)
-        for index, job in enumerate(valid, 1):
-            name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', job['name'])[:140].strip(' .') or job['id']
-            archive.write(Path(job['artifact_dir'])/'delivery.zip', f'pipelines/{index:03}-{name}/delivery.zip')
+    write_delivery(root, output/'delivery.zip', valid)
     return {'artifact_dir':str(output),'artifacts':files,'versions':result_versions(jobs),
-            'result':{'pages':pages,'annotated':annotated,'pipelines':len(valid),'total':len(jobs),
+            'result':{'pages':pages,'annotated':annotated,'pipelines':len(valid),'total':len(jobs),'delivery_format':DELIVERY_FORMAT,
                       'component_annotations':sum(j['result'].get('component_annotations',0) for j in valid),
                       'total_annotated':sum(j['result'].get('total_annotated',j['result']['annotated']) for j in valid),
                       'annotation':annotation,

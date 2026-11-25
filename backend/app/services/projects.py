@@ -1,11 +1,12 @@
 """Engineering project identities and bindings to independently reusable profiles."""
 import json
 import uuid
-from pydantic import BaseModel,ConfigDict,Field
+from pydantic import BaseModel,ConfigDict,Field,field_validator
 from app.domain.models import InputError,ConflictError
 from app.domain.rules import WeldRules
 from app.domain.prefabrication import PrefabricationSettings
 from app.domain.component_numbering import ComponentNumbering
+from app.engines.iso_options import valid_option_name
 from app.services.profiles import DrawingProfiles,DrawingProfileInput,OPTION_FIELDS,clean_name
 from app.services.profile_migration import migrate_profiles
 from app.services.storage import timestamp
@@ -18,6 +19,14 @@ class PdmsSource(BaseModel):
     mdb:str=Field(max_length=100,pattern=r"^/[-A-Za-z0-9_/]+$")
     user:str=Field(default='SYSTEM',max_length=100,pattern=r"^[A-Za-z0-9_-]+$")
     options:str|None=Field(default=None,max_length=4096)
+    option_name:str|None=Field(default=None,max_length=180)
+
+    @field_validator('option_name')
+    @classmethod
+    def standard_option_name(cls, value):
+        if value and not valid_option_name(value):
+            raise ValueError('请选择 PDMS 工程中的标准出图选项文件。')
+        return value or None
 
 class ProjectInput(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -40,16 +49,17 @@ class Projects:
         migrate_profiles(store)
         self.profiles=DrawingProfiles(store)
         seeded = store.entity('meta', 'default-project-seeded', {}).get('done')
-        if not store.entities('project') and not seeded:
-            self.save(ProjectInput(name='默认项目',profile_id='default'),key='default')
         if not seeded:
+            if not store.entities('project') and (profile_id := self.profiles.default_id()):
+                self.save(ProjectInput(name='默认项目', profile_id=profile_id), key='default')
             store.put_entity('meta', 'default-project-seeded', {'done': True})
 
     def present(self,row,profiles=None):
         profile=profiles[row['profile_id']] if profiles is not None else self.profiles.get(row['profile_id'],include_deleted=True)
         # Resolved option aliases retain API compatibility; SQLite holds only profile_id.
         return dict(row,profile_name=profile['name'],profile_revision=profile['revision'],profile_enabled=profile['enabled'],
-                    profile_deleted=bool(profile.get('deleted_at')),**{field:profile[field] for field in OPTION_FIELDS})
+                    profile_deleted=bool(profile.get('deleted_at')),pdms_template_id=profile.get('pdms_template_id'),
+                    **{field:profile[field] for field in OPTION_FIELDS})
 
     def list(self,include_deleted=False):
         profiles={r['id']:r for r in self.profiles.list(include_deleted=True)}
@@ -80,7 +90,11 @@ class Projects:
         options=payload.model_dump(include=set(OPTION_FIELDS),exclude_none=True)
         if payload.rules is not None:
             options['rules'] = payload.rules
-        if not options:return payload.profile_id or old.get('profile_id','default')
+        if not options:
+            profile_id = payload.profile_id or old.get('profile_id') or self.profiles.default_id()
+            if not profile_id:
+                raise InputError('请先启用一套出图配置。')
+            return profile_id
         if payload.profile_id:raise InputError('项目只绑定出图配置，请到出图配置菜单维护规则。')
         profile=self.profiles.get(old['profile_id']) if old else None
         if profile and self.profiles.counts([profile['id']]).get(profile['id'],0)>1:

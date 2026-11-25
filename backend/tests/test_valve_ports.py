@@ -56,6 +56,12 @@ class ValvePortTests(unittest.TestCase):
         self.assertEqual(len(bodies),1)
         self.assertEqual(set(bodies[0][:2]),{(20,16),(20,24)})
 
+    def test_glyph_and_rounded_midpoint_of_same_valve_face_are_one_port(self):
+        _,sheet,_=self.fixture()
+        sheet.plot.paths=[[(20,16),(18,16),(22,24.1),(18,24),(22,16),(20,16)]]
+        bodies=valve_outlines(sheet.plot,[{'point':(20,16)},{'point':(20,24)}])
+        self.assertEqual([pair[:2] for pair in bodies],[((20,16),(20,24))])
+
     def test_neighbouring_valves_reserve_their_own_bodies_instead_of_sharing_ports(self):
         model,sheet,rows=self.fixture(hit=(19.1,20))
         other=Component('V2',130,'valve',4,'OTHER','CKSW',1,[(0,0,300),(0,0,400)],50)

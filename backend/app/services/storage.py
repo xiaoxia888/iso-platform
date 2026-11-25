@@ -12,6 +12,12 @@ from app.domain.models import InputError
 from app.services.annotations.index import ensure_annotation_schema,sync_annotations
 
 
+ENTITY_TABLE_SQL = (
+    'CREATE TABLE IF NOT EXISTS entities (kind TEXT NOT NULL, id TEXT NOT NULL, '
+    'updated TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id))'
+)
+
+
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
 
@@ -23,7 +29,7 @@ class Store:
         self.lock = RLock()
         with self.connection() as database:
             database.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, updated TEXT NOT NULL, payload TEXT NOT NULL)')
-            database.execute('CREATE TABLE IF NOT EXISTS entities (kind TEXT NOT NULL, id TEXT NOT NULL, updated TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind,id))')
+            database.execute(ENTITY_TABLE_SQL)
             database.execute("CREATE INDEX IF NOT EXISTS jobs_project_index ON jobs(json_extract(payload,'$.project_id'))")
             database.execute("CREATE INDEX IF NOT EXISTS jobs_project_updated ON jobs(json_extract(payload,'$.project_id'),updated)")
             database.execute("CREATE INDEX IF NOT EXISTS jobs_task_index ON jobs(json_extract(payload,'$.task_id'))")

@@ -4,7 +4,8 @@ import re
 import xml.etree.ElementTree as ET
 
 from app.domain.models import InputError
-from app.engines.batch import run_batch
+from app.engines.batch import append_engine_messages, run_batch
+from app.engines.diagnostics import pdms_error
 from app.engines.pdms import validate_settings
 
 
@@ -67,9 +68,14 @@ def export_catalogue(settings, password, directory):
     destination = directory/'materials.xml'
     macro = directory/'catalogue.mac'
     macro.write_text(catalogue_macro(destination), encoding='ascii')
-    code, seconds = run_batch(install, 'Paragon', settings, password, macro, directory)
+    messages = directory/'scratch'/'mess'
+    try:
+        code, seconds = run_batch(install, 'Paragon', settings, password, macro, directory)
+    except InputError as error:
+        raise pdms_error(str(error), append_engine_messages(directory, password, messages)) from error
+    text = append_engine_messages(directory, password, messages)
     if code or not destination.is_file():
-        raise InputError('PARAGON 未完成材质目录导出，请检查本次同步日志。')
+        raise pdms_error('PARAGON 未完成材质目录导出。', text)
     records, catalogues = parse_catalogue(destination.read_bytes())
     return records, {'engine': 'PDMS PARAGON', 'project': settings['project'], 'mdb': settings['mdb'],
                      'catalogues': catalogues, 'catalogue_count': len(catalogues), 'seconds': seconds,

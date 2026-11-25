@@ -14,8 +14,9 @@ def _unit(vector):
 def valve_outlines(plot,symbols=()):
     """Closed bow-tie bodies have crossing legs; socket/arrow boxes do not."""
     result={}
+    outline_faces={}
     def cross(a,b,c):return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])
-    for path in plot.paths:
+    for index,path in enumerate(plot.paths):
         if len(path)!=6 or path[0]!=path[-1] or len(set(path))!=5:continue
         root,a,b,c,d,_=path
         if math.dist(root,tuple((x+y)/2 for x,y in zip(a,d)))>.16:continue
@@ -24,28 +25,25 @@ def valve_outlines(plot,symbols=()):
         if not 2.2<length<24:continue
         if abs(math.dist(a,d)-math.dist(b,c))>.5:continue
         center=tuple((x+y)/2 for x,y in zip(root,tip))
+        outline_faces[index]=(root,tip)
         result[tuple(sorted((point_key(root,2),point_key(tip,2))))]=(root,tip,center)
     # Check/plug valves have an asymmetric outline rather than a bow tie.
     # Their body path explicitly visits both native connection-glyph origins.
     # A pipe's thin repeated strokes are excluded by transverse body width.
     ports=defaultdict(list)
-    for symbol in symbols:ports[point_key(symbol['point'],1)].append(symbol['point'])
-    coarse_cells = {
-        (math.floor(point[0])+dx, math.floor(point[1])+dy)
-        for symbol in symbols for point in [symbol['point']]
-        for dx in (-1,0,1) for dy in (-1,0,1)
-    }
-    for path in plot.paths:
+    for symbol in symbols:
+        point=symbol['point']
+        x,y=map(math.floor,point)
+        for dx in (-1,0,1):
+            for dy in (-1,0,1):
+                ports[x+dx,y+dy].append(point)
+    for index,path in enumerate(plot.paths):
         if not 5<=len(path)<=20 or path[0]!=path[-1]:continue
         contacts=[*path,*[tuple((x+y)/2 for x,y in zip(a,b)) for a,b in zip(path,path[1:])]]
         ends={}
         for contact in contacts:
-            if (math.floor(contact[0]), math.floor(contact[1])) not in coarse_cells:
-                continue
-            for dx in (-.1,0,.1):
-                for dy in (-.1,0,.1):
-                    for point in ports.get(point_key((contact[0]+dx,contact[1]+dy),1),[]):
-                        if math.dist(contact,point)<.16:ends[point_key(point,2)]=point
+            for point in ports.get(tuple(map(math.floor,contact)),()):
+                if math.dist(contact,point)<.16:ends[point_key(point,2)]=point
         ends=list(ends.values())
         if len(ends)!=2:continue
         a,b=ends;length=math.dist(a,b)
@@ -53,6 +51,12 @@ def valve_outlines(plot,symbols=()):
         direction=_unit(subtract(b,a))
         across=[v[0]*direction[1]-v[1]*direction[0] for p in path for v in [subtract(p,a)]]
         if not 1<max(across)-min(across)<10:continue
+        if faces:=outline_faces.get(index):
+            observed=(a,b) if math.dist(faces[0],a)<math.dist(faces[0],b) else (b,a)
+            if all(math.dist(face,point)<=.15 for face,point in zip(faces,observed)):
+                # PLT face midpoints can differ from their weld glyph by pen rounding.
+                # Two readings of the same body outline are one pair of ports.
+                result.pop(tuple(sorted(point_key(point,2) for point in faces)),None)
         center=tuple((x+y)/2 for x,y in zip(a,b))
         result[tuple(sorted((point_key(a,2),point_key(b,2))))]=(a,b,center)
     return list(result.values())

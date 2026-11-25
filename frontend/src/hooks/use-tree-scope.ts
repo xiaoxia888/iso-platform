@@ -47,7 +47,13 @@ export function useTreeScope(projectId:string,structureVersion:number,jobUpdate:
       setOperation(value)
       if(!['queued','running'].includes(value.status)){
         clearInterval(timer);await finish.current();setGeneration(v=>v+1)
-        if(value.status==='completed')toast.success('所选范围操作已完成。')
+        if(value.location_summary){
+          const {found,remaining}=value.location_summary
+          const message=`已补定位 ${found} 个焊口，仍待定位 ${remaining} 个。`
+          if(remaining||value.progress.failed)toast.warning(message)
+          else toast.success(message)
+        }
+        else if(value.status==='completed')toast.success('所选范围操作已完成。')
         else toast.warning(`本次成功 ${value.progress.success} 条，失败 ${value.progress.failed} 条，请查看异常管线。`)
       }
     }).catch(error=>{if(error.name!=='AbortError')toast.error(error.message)})},refreshInterval)

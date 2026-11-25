@@ -1,12 +1,14 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
+from app.domain.models import InputError
 from app.main import create_app
 from app.services import pdms_sync
-from tests.fixtures import idf,bundle
+from tests.fixtures import idf
 
 
 class NativeSourceTests(TestCase):
@@ -26,32 +28,111 @@ class NativeSourceTests(TestCase):
         values = pdms_sync.settings(self.service,self.project)
         self.assertEqual((values['project'],values['mdb'],values['user']),('SAM','/SAMPLE','SYSTEM'))
 
+    def test_installed_projects_expose_local_display_names_with_login_codes(self):
+        root = self.options.parent
+        self.service.settings.value['install'] = str(root)
+        environment = {'SAM000': str(root), 'SAM000ID': 'Sample', 'TST000': str(root),
+                       'MIS000': str(root/'missing'), 'MIS000ID': 'Unavailable'}
+        with patch('app.engines.pdms.validate_install', return_value=root), \
+             patch('app.engines.pdms_environment.project_environment', return_value=environment):
+            response = self.client.get('/api/pdms-projects')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['items'], [{'code': 'SAM', 'name': 'Sample'}, {'code': 'TST', 'name': 'TST'}])
+
     def test_native_inventory_filters_templates_and_discards_temporary_data(self):
         directories = []
         def native(*args):
             directory = args[-1]; directories.append(directory)
-            (directory/'model.xml').write_text('<model><pipe><name>/P-01</name><ref>=1/2</ref><site>/SITE</site><zone>/ZONE</zone></pipe><pipe><name>/TEMPLATE</name><ref>=3/4</ref></pipe></model>',encoding='utf-8')
-        with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),Path('C:/basic.met'))), patch.object(pdms_sync,'run',side_effect=native):
+            (directory/'model.xml').write_text('<model><pipe><name>/P-01</name><ref>=1/2</ref><site>/SITE</site><zone>/ZONE</zone><spec-purpose>PIPE</spec-purpose></pipe><pipe><name>/TEMPLATE</name><ref>=3/4</ref><spec-purpose>PIPE</spec-purpose></pipe></model>',encoding='utf-8')
+        with patch.object(pdms_sync,'validate_connection',return_value=Path('C:/PDMS')), patch.object(pdms_sync,'run',side_effect=native):
             response = self.client.post(f'/api/projects/{self.project["id"]}/pdms/read')
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(response.json()['source_format'],'idf+plt+hit')
+        self.assertEqual(response.json()['inventory_scope'], 'site-zone-pipe')
         row=response.json()['items'][0]
-        self.assertEqual({k:v for k,v in row.items() if k!='sync'},{'name':'/P-01','ref':'=1/2','site':'/SITE','zone':'/ZONE'})
+        self.assertEqual({k:v for k,v in row.items() if k!='sync'},
+                         {'name':'/P-01','ref':'=1/2','site':'/SITE','zone':'/ZONE',
+                          'site_ref':'','zone_ref':'','zone_discipline':'unknown','discipline':'piping'})
         self.assertEqual(row['sync']['status'],'pending')
         self.assertTrue(all(not directory.exists() for directory in directories))
+
+    def test_native_inventory_retains_all_disciplines_and_pulls_by_reference(self):
+        records = (
+            ('/P-01', '=1/1', '/ZONE', '<spec-purpose>TRAY</spec-purpose>'),
+            ('/P-02', '=1/2', '/ZONE', '<spec-purpose>PIPE</spec-purpose>'
+             '<branch><spec-purpose>HVAC</spec-purpose></branch>'),
+            ('/P-03', '=1/3', '/ZONE', '<zone-function>Cable Tray</zone-function>'),
+            ('/P-04', '=1/4', '/ZONE', '<zone-purpose>CABL</zone-purpose><spec-purpose>PIPE</spec-purpose>'),
+            ('/P-05', '=1/5', '/ZONE', '<branch><spec-purpose>PIPE</spec-purpose></branch>'
+             '<branch><spec-purpose>TRAY</spec-purpose></branch>'),
+            ('/P-06', '=1/6', '/ZONE', '<spec-world-purpose>HVAC</spec-world-purpose>'),
+            ('/P-07', '=1/7', '/ZONE', ''),
+            ('/P-08', '=1/8', '/UNIT-02/CABLE_TRAY', '<spec-purpose>PIPE</spec-purpose>'),
+            ('/CABLE-COOLING', '=1/9', '/ZONE', '<spec-purpose>PIPE</spec-purpose>'),
+            ('/P-10', '=1/10', '/ZONE', '<zone-function>Piping - above grade</zone-function>'),
+            ('/P-11', '=1/11', '/ZONE', '<branch><spec-purpose>PIPE</spec-purpose></branch>'),
+        )
+        inventory = '<model>'+''.join(f'<pipe><name>{name}</name><ref>{ref}</ref><site>/SITE</site>'
+                                     f'<site-ref>=5/1</site-ref><zone>{zone}</zone><zone-ref>=5/2</zone-ref>{metadata}</pipe>'
+                                     for name, ref, zone, metadata in records)+'</model>'
+
+        def native(*args):
+            module, macro, directory = args[-3:]
+            if module == 'Design':
+                (directory/'model.xml').write_text(inventory, encoding='utf-8')
+                return
+            self.assertEqual(module, 'IsoDraft')
+            self.assertIn('DETAIL PIPE =1/1\n', macro.read_text(encoding='gb18030'))
+            raise InputError('PDMS 原生导出失败。')
+
+        api = f'/api/projects/{self.project["id"]}/pdms'
+        with (patch.object(pdms_sync, 'validate_connection', return_value=Path('C:/PDMS')),
+              patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'run', side_effect=native) as run):
+            response = self.client.post(api+'/read')
+            self.assertEqual(response.status_code, 200, response.text)
+            by_ref = {row['ref']: row for row in response.json()['items']}
+            self.assertEqual(set(by_ref), {ref for _, ref, _, _ in records})
+            self.assertEqual(by_ref['=1/1']['discipline'], 'cable_tray')
+            self.assertEqual(by_ref['=1/3']['discipline'], 'cable_tray')
+            self.assertEqual(by_ref['=1/4']['zone_discipline'], 'electrical')
+            self.assertEqual(by_ref['=1/4']['discipline'], 'mixed')
+            self.assertEqual(by_ref['=1/5']['discipline'], 'mixed')
+            self.assertEqual(by_ref['=1/6']['discipline'], 'hvac')
+            self.assertEqual(by_ref['=1/7']['discipline'], 'unknown')
+            self.assertEqual(by_ref['=1/8']['discipline'], 'piping')
+            self.assertEqual(by_ref['=1/8']['site_ref'], '=5/1')
+            self.assertEqual(by_ref['=1/8']['zone_ref'], '=5/2')
+            attempted = self.client.post(api+'/pull', json={'refs': ['=1/1']})
+            self.assertEqual(attempted.status_code, 200, attempted.text)
+            self.assertEqual([row['ref'] for row in attempted.json()['failed']], ['=1/1'])
+            rejected = self.client.post(api+'/pull', json={'refs': ['=9/999']})
+            self.assertEqual(rejected.status_code, 400, rejected.text)
+            self.assertIn('当前 MDB 的模型树', rejected.json()['detail'])
+            self.assertEqual(run.call_count, 4)
 
     def test_native_pull_reuses_hierarchy_replaces_current_and_reports_export_failure(self):
         inventory = [dict(name='/TEST',ref='=1/2',site='/S',zone='/Z'),dict(name='/BROKEN',ref='=1/3',site='/S',zone='/Z')]
         def native(*args):
             macro, directory = args[-2:]
-            if 'DETAIL PIPE /TEST' in macro.read_text(encoding='gb18030'):
-                for name,data in bundle():
-                    target='drawing.idf' if name.endswith('.idf') else name.replace('TEST_Sht_1','drawing001').replace('TEST_Sht_2','drawing002')
-                    (directory/target).write_bytes(data)
-                (directory/'engine.log').write_text('The following drawings /TEST\nPlotted\n',encoding='utf-8')
-        with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)), patch.object(pdms_sync,'inspect',return_value=inventory), patch.object(pdms_sync,'run',side_effect=native):
+            from tests.test_native_bundle import native_files
+            script = macro.read_text(encoding='gb18030')
+            self.assertEqual((directory/'options.met').read_bytes(), b'OPTIONS DEFAULT\nSIZE A2\n')
+            self.assertIn(f'$M "{(directory/"options.met").as_posix()}"', script)
+            if 'DETAIL PIPE =1/3\n' in script:
+                self.assertIn('DETAIL PIPE =1/2\n', script)
+                self.assertIn('HANDLE ANY', script)
+                native_files(directory/'pipe-0')
+                (directory/'engine.log').write_text('PDMS_ISO_DETAIL_0\nThe following drawings /TEST\nPlotted\n'
+                    'PDMS_ISO_DETAIL_1\n(33:195) BRANCH /BROKEN/B1 is not in the network\nPDMS_ISO_DETAIL_END\n', encoding='utf-8')
+                (directory/'pipe-1'/'isodraft-messages.txt').write_text(
+                    '(98:765) ERROR - Missing native catalogue property for /BROKEN/FIT1\n', encoding='utf-8')
+            else:
+                native_files(directory)
+        with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)), patch.object(pdms_sync,'inspect',return_value=inventory), patch.object(pdms_sync,'run',side_effect=native) as engine:
             first = pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,['=1/2'])
             second = pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,['=1/2','=1/3'])
+        self.assertEqual(engine.call_count, 2)
         self.assertEqual(len(second['items']),1)
         self.assertEqual(second['failed'][0]['name'],'/BROKEN')
         self.assertNotEqual(first['items'][0]['id'],second['items'][0]['id'])
@@ -65,6 +146,9 @@ class NativeSourceTests(TestCase):
         self.assertEqual(second['source_format'],'idf+plt+hit')
         self.assertEqual(second['sync']['=1/2']['status'],'synced')
         self.assertEqual(second['sync']['=1/3']['status'],'failed')
+        self.assertIn('/BROKEN/B1',second['failed'][0]['error'])
+        self.assertIn('(98:765) ERROR - Missing native catalogue property for /BROKEN/FIT1',second['failed'][0]['error'])
+        self.assertEqual(second['sync']['=1/2']['batch_id'],second['sync']['=1/3']['batch_id'])
         with patch.object(pdms_sync,'run',side_effect=AssertionError('Status must not start PDMS')):
             states=self.client.get(f'/api/projects/{self.project["id"]}/pdms/status').json()['items']
         self.assertEqual(states['=1/2']['status'],'synced')
@@ -73,8 +157,11 @@ class NativeSourceTests(TestCase):
         log=self.client.get(f'/api/projects/{self.project["id"]}/pdms/log',params={'ref':'=1/2'})
         self.assertEqual(log.status_code,200)
         self.assertIn('/TEST',log.text)
+        self.assertNotIn('/BROKEN',log.text)
         self.assertEqual(self.client.get(f'/api/projects/default/pdms/log',params={'ref':'=1/2'}).status_code,400)
+
         self.assertEqual(saved['source_origin']['format'],'idf+plt+hit')
+        self.assertEqual(saved['source_origin']['options_file'], str(self.options))
         before={p.name:p.read_bytes() for p in (self.service.store.directory(saved['id'])/'uploads').iterdir()}
         task=self.client.app.state.tasks.get(saved['task_id'])
         tasks=self.client.app.state.tasks
@@ -85,14 +172,62 @@ class NativeSourceTests(TestCase):
         self.assertIsNotNone(current['result'],current.get('error'))
         self.assertEqual(before,{p.name:p.read_bytes() for p in (self.service.store.directory(saved['id'])/'uploads').iterdir()})
 
+    def test_read_returns_original_engine_error_on_native_exit_failure(self):
+        diagnostic = '(96:818) ERROR - Access denied for native model database'
+
+        def native(*args):
+            (args[-1]/'engine.log').write_text(diagnostic+'\n', encoding='utf-8')
+            return 1, 0.1
+
+        with (patch.object(pdms_sync, 'validate_connection', return_value=Path('C:/PDMS')),
+              patch.object(pdms_sync, 'run_batch', side_effect=native)):
+            response = self.client.post(f'/api/projects/{self.project["id"]}/pdms/read')
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn(diagnostic, response.json()['detail'])
+
+    def test_project_choice_overrides_shared_uploaded_template(self):
+        from app.api import pdms_template_routes
+
+        standard = self.options.parent/'SAMISO'/'std'
+        standard.mkdir(parents=True)
+        project_option = standard/'Shop.MET'
+        project_option.write_bytes(b'OPTIONS DEFAULT\nSIZE A3\n')
+        (standard/'notes.txt').touch()
+        contents = b'OPTIONS DEFAULT\nSIZE A2\n'
+        upload = self.client.post('/api/pdms-templates', files={'file': ('Common.met', contents)})
+        self.assertEqual(upload.status_code, 201, upload.text)
+        template = upload.json()
+        self.assertEqual(self.client.get(f'/api/pdms-templates/{template["id"]}/file').content, contents)
+        profile = self.client.post('/api/profiles', json={'name': 'Shared defaults', 'pdms_template_id': template['id']}).json()
+        response = self.client.put(f'/api/projects/{self.project["id"]}', json={
+            'name': self.project['name'], 'revision': self.project['revision'], 'profile_id': profile['id'],
+            'pdms_source': {'project': 'SAM', 'mdb': '/SAMPLE', 'option_name': ''}})
+        self.assertEqual(response.status_code, 200, response.text)
+        inherited = response.json()
+        install = self.options.parent
+        with (patch.dict(os.environ, {'SAMISO': str(standard.parent)}),
+              patch.object(pdms_template_routes, 'validate_install', return_value=install),
+              patch.object(pdms_sync, 'validate_connection', return_value=install)):
+            options = self.client.get('/api/pdms-templates/project', params={'project': 'SAM'}).json()['items']
+            self.assertEqual(options, [{'name': 'Shop.MET'}])
+            _, name, data = pdms_sync.selected_options(self.service, inherited, pdms_sync.settings(self.service, inherited))
+            self.assertEqual((name, data), ('Common.met', contents))
+            chosen = dict(inherited, pdms_source=dict(inherited['pdms_source'], option_name='Shop.MET'))
+            _, name, data = pdms_sync.selected_options(self.service, chosen, pdms_sync.settings(self.service, chosen))
+            self.assertEqual((name, data), (str(project_option), project_option.read_bytes()))
+        templates = self.client.get('/api/pdms-templates').json()['items']
+        self.assertEqual(templates[0]['profile_count'], 1)
+        self.assertEqual(self.client.delete(f'/api/pdms-templates/{template["id"]}').status_code, 409)
+
     def test_incomplete_resync_retains_the_current_native_drawing(self):
         from tests.test_native_bundle import native_files
-        inventory=[dict(name='/TEST',ref='=1/2',site='/S',zone='/Z')]
+        inventory=[dict(name='/TEST',ref='=1/2',site='/S',zone='/Z',branches=[dict(name='/B1',ref='=1/3')])]
         def native(*args):native_files(args[-1])
         with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)),patch.object(pdms_sync,'inspect',return_value=inventory),patch.object(pdms_sync,'run',side_effect=native):
             first=pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,['=1/2'])
         key=first['items'][0]['id'];before=self.service.store.get(key)
         def incomplete(*args):
+            self.assertIn('DETAIL PIPE =1/2', args[-2].read_text(encoding='gb18030'))
             (args[-1]/'drawing.idf').write_bytes(idf())
             (args[-1]/'engine.log').write_text('/TEST\nPlotted\n',encoding='utf-8')
         with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)),patch.object(pdms_sync,'inspect',return_value=inventory),patch.object(pdms_sync,'run',side_effect=incomplete):
@@ -104,6 +239,92 @@ class NativeSourceTests(TestCase):
         self.assertEqual(state['status'],'failed')
         self.assertTrue(state['available'])
         self.assertEqual(state['last_synced_at'],before['source_origin']['exported_at'])
+
+    def test_disconnected_pipe_falls_back_to_owned_branches_and_groups_valid_drawings(self):
+        import zipfile
+        from tests.test_native_bundle import native_files
+
+        branches = [dict(name='/B01', ref='=1/3'), dict(name='/B02', ref='=1/4')]
+        row = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z', branches=branches)
+        tasks = self.client.app.state.tasks
+        failed_branch = '/B01'
+        whole_pipe = False
+
+        def native(*args):
+            macro, directory = args[-2:]
+            script = macro.read_text(encoding='gb18030')
+            if 'DETAIL PIPE' in script:
+                self.assertIn('DETAIL PIPE =1/2', script)
+                if whole_pipe:
+                    native_files(directory)
+                else:
+                    (directory/'engine.log').write_text(
+                        '(33:195) BRANCH /B02 is not in the network\n', encoding='utf-8')
+                return
+            sections = []
+            for index, branch in enumerate(branches):
+                name = branch['name']
+                self.assertIn(f'DETAIL BRANCH {branch["ref"]}', script)
+                work = directory/f'branch-{index}'
+                native_files(work)
+                (work/'drawing.idf').write_bytes(idf().replace(b'TEST', name[1:].encode()))
+                sections.append(f'PDMS_ISO_DETAIL_{index}\nThe following drawings {name}\nPlotted\n')
+                if name == failed_branch:
+                    (work/'isodraft-messages.txt').write_text('DATA FAULT, DOUBLEBACK PIPE\n', encoding='utf-8')
+            (directory/'engine.log').write_text(''.join(sections)+'PDMS_ISO_DETAIL_END\n', encoding='utf-8')
+
+        with (patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'inspect', return_value=[row]),
+              patch.object(pdms_sync, 'run', side_effect=native) as engine):
+            def sync():
+                return pdms_sync.pull(self.service, tasks, self.project, [row['ref']])
+
+            first = sync()
+            self.assertFalse(first['failed'])
+            self.assertEqual(engine.call_count, 2)
+            self.assertEqual([item['name'] for item in first['items']], ['B02'])
+            state = first['sync'][row['ref']]
+            self.assertEqual((state['status'], state['branches'], state['branch_count'], state['pages']), ('partial', 1, 2, 2))
+            self.assertIn('/B01', state['error'])
+            self.assertIn('DATA FAULT, DOUBLEBACK PIPE', state['error'])
+            log = self.client.get(f'/api/projects/{self.project["id"]}/pdms/log', params={'ref':row['ref']}).text
+            self.assertIn('(33:195) BRANCH /B02 is not in the network', log)
+            self.assertIn('--- DETAIL BRANCH /B01 ---', log)
+
+            job = self.service.store.get(first['items'][0]['id'])
+            self.assertEqual(job['source_origin']['ref'], row['ref'])
+            self.assertEqual(job['source_origin']['branch'], branches[1])
+            self.assertEqual(self.client.app.state.tree.pipelines(job['zone_id'], 'TEST')['total'], 1)
+            task = tasks.get(job['task_id'])
+            self.assertEqual(task['title'], 'TEST')
+            tasks.submit(task['id'], 'draw', task['revision'])
+            tasks.execute(task['id'], 'draw')
+            self.assertEqual(tasks.get(task['id'])['status'], 'partial')
+            self.assertTrue(tasks.get(task['id'])['result']['incomplete'])
+            with zipfile.ZipFile(tasks.artifact(task['id'], 'delivery.zip')) as archive:
+                self.assertEqual(set(archive.namelist()), {
+                    'TEST/B02/B02.idf', 'TEST/B02/B02.pdf',
+                    *(f'TEST/B02/B02_Sht_{page}.{extension}' for page in (1, 2) for extension in ('plt', 'hit')),
+                })
+
+            failed_branch = ''
+            repaired = sync()
+            self.assertEqual(repaired['sync'][row['ref']]['status'], 'synced')
+            self.assertEqual(repaired['sync'][row['ref']]['pages'], 4)
+            jobs = self.service.store.list()
+            self.assertEqual({job['name'] for job in jobs}, {'B01', 'B02'})
+            self.assertEqual(len({job['task_id'] for job in jobs}), 1)
+
+            failed_branch = '/B02'
+            retained = sync()
+            self.assertFalse(retained['items'])
+            self.assertIn('已保留上次同步的数据', retained['failed'][0]['error'])
+            self.assertEqual(self.service.store.list(), jobs)
+
+            whole_pipe = True
+            self.assertEqual(sync()['sync'][row['ref']]['status'], 'synced')
+            self.assertEqual([job['name'] for job in self.service.store.list()], ['TEST'])
+            self.assertEqual(engine.call_count, 7)
 
     def test_sync_state_is_source_scoped_and_deleted_pipelines_are_not_synced(self):
         from app.services.pdms_sync_state import PdmsSyncState
@@ -136,6 +357,164 @@ class NativeSourceTests(TestCase):
         self.assertIn('服务重启',restored['error'])
         state.begin([row])
         self.assertEqual(state.listing([row])[row['ref']]['error'],'')
+
+    def test_deleting_pipeline_and_nodes_retires_only_their_sync_attempts(self):
+        from app.services.pdms_sync_state import PdmsSyncState
+        from tests.test_native_bundle import native_files
+
+        good = dict(name='/TEST',ref='=1/2',site='/S',zone='/PIPES')
+        unimported = dict(name='/TRAY',ref='=1/3',site='/S',zone='/TRAYS')
+        outside = dict(name='/OTHER',ref='=1/4',site='/OTHER',zone='/Z')
+        failed = dict(name='/BROKEN',ref='=1/5',site='/S',zone='/PIPES')
+        with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)), \
+             patch.object(pdms_sync,'inspect',return_value=[good]), patch.object(pdms_sync,'run',side_effect=lambda *args:native_files(args[-1])):
+            imported = pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,[good['ref']])
+        job = self.service.store.get(imported['items'][0]['id'])
+        state = PdmsSyncState(self.service.store,self.project)
+        state.begin([good, unimported, outside, failed])
+        for row in (good, unimported, outside, failed):
+            state.update(row,status='failed',phase='',error='Test error')
+            log = state.log_path(row['ref'])
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text('PDMS failure', encoding='utf-8')
+
+        deletion = self.client.request('DELETE', f'/api/jobs/{job["id"]}',json={'revision':job['revision']})
+        self.assertEqual(deletion.status_code,200,deletion.text)
+        self.assertEqual(state.listing([good])[good['ref']]['status'],'pending')
+        self.assertFalse(state.log_path(good['ref']).exists())
+        self.assertEqual(state.listing([failed])[failed['ref']]['status'],'pending')
+        self.assertFalse(state.log_path(failed['ref']).exists())
+
+        tree = self.client.app.state.tree
+        state.begin([failed])
+        blocked = self.client.delete(f'/api/drawing-tree/zones/{job["zone_id"]}')
+        self.assertEqual(blocked.status_code,409,blocked.text)
+        state.update(failed,status='failed',phase='',error='Test failure')
+        self.assertEqual(state.listing([failed])[failed['ref']]['error'],'Test failure')
+        self.assertTrue(tree.delete('zone', job['zone_id'])['deleted'])
+        self.assertEqual(state.listing([failed])[failed['ref']]['status'],'pending')
+        self.assertEqual(state.listing([unimported])[unimported['ref']]['status'],'failed')
+        self.assertTrue(tree.delete('site', job['site_id'])['deleted'])
+        self.assertEqual(state.listing([unimported])[unimported['ref']]['status'],'pending')
+        self.assertFalse(state.log_path(unimported['ref']).exists())
+        self.assertEqual(state.listing([outside])[outside['ref']]['status'],'failed')
+
+    def test_bulk_deletion_clears_old_failures_only_after_last_copy_in_native_zone(self):
+        from app.services.pdms_sync_state import PdmsSyncState
+        from tests.test_native_bundle import native_files
+
+        good = dict(name='/TEST', ref='=1/2', site='/S', zone='/PIPES')
+        retained = dict(good, name='/KEEP', ref='=1/3')
+        failed = dict(good, name='/BROKEN', ref='=1/4')
+        other_site = dict(failed, site='/OTHER', ref='=1/5')
+
+        def native(*args):
+            macro, directory = args[-2:]
+            native_files(directory)
+            if 'DETAIL PIPE =1/3' in macro.read_text(encoding='gb18030'):
+                for path in directory.iterdir():
+                    if path.suffix in {'.idf', '.hit', '.log'}:
+                        path.write_bytes(path.read_bytes().replace(b'TEST', b'KEEP'))
+
+        tasks = self.client.app.state.tasks
+        with (patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)),
+              patch.object(pdms_sync,'inspect',return_value=[good, retained, failed, other_site]),
+              patch.object(pdms_sync,'run',side_effect=native)):
+            first, second = (pdms_sync.pull(self.service,tasks,self.project,[row['ref']])['items'][0]
+                             for row in (good, retained))
+        state = PdmsSyncState(self.service.store, self.project)
+        state.begin([failed, other_site])
+        for row in (failed, other_site):
+            state.update(row, status='failed', error='Previous failure')
+        other_mdb = PdmsSyncState(self.service.store, dict(self.project, pdms_source={'project':'SAM','mdb':'/OTHER'}))
+        other_mdb.update(failed, status='failed', error='Different MDB')
+
+        def preview(**scope):
+            response = self.client.post('/api/workspace/pipelines/delete-preview', json={'scope': {
+                **scope, 'project_id': self.project['id'],
+            }})
+            self.assertEqual(response.status_code, 200, response.text)
+            return {key: response.json()[key] for key in ('scope', 'versions')}
+
+        delete_url = '/api/workspace/pipelines/delete'
+        partial = self.client.post(delete_url, json=preview(kind='pipelines', job_ids=[first['id']]))
+        self.assertEqual(partial.status_code, 200, partial.text)
+        self.assertEqual(state.listing([failed])[failed['ref']]['error'], 'Previous failure')
+        plan = preview(kind='zone', node_id=self.service.store.get(second['id'])['zone_id'])
+        state.begin([failed])
+        blocked = self.client.post(delete_url, json=plan)
+        self.assertEqual(blocked.status_code, 409, blocked.text)
+        self.assertEqual(self.service.store.get(second['id'])['name'], 'KEEP')
+        state.update(failed, status='failed', error='After retry')
+        log = state.log_path(failed['ref'])
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text('Old failure log', encoding='utf-8')
+        removed = self.client.post(delete_url, json=plan)
+        self.assertEqual(removed.status_code, 200, removed.text)
+
+        with patch.object(pdms_sync,'inspect',return_value=[good, retained, failed, other_site]):
+            response = self.client.post(f'/api/projects/{self.project["id"]}/pdms/read')
+        by_ref = {row['ref']:row['sync'] for row in response.json()['items']}
+        for row in (good, retained, failed):
+            self.assertEqual(by_ref[row['ref']]['status'], 'pending')
+            self.assertEqual(by_ref[row['ref']]['error'], '')
+        self.assertFalse(log.exists())
+        self.assertEqual(by_ref[other_site['ref']]['error'], 'Previous failure')
+        self.assertEqual(other_mdb.listing([failed])[failed['ref']]['error'], 'Different MDB')
+
+    def test_deleting_and_restoring_a_native_task_resets_its_sync_attempts(self):
+        from app.services.pdms_sync_state import PdmsSyncState
+        from tests.test_native_bundle import native_files
+
+        good = dict(name='/TEST', ref='=1/2', site='/S', zone='/PIPES')
+        failed = dict(good, name='/BROKEN', ref='=1/3')
+        tasks = self.client.app.state.tasks
+        with (patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)),
+              patch.object(pdms_sync,'inspect',return_value=[good, failed]),
+              patch.object(pdms_sync,'run',side_effect=lambda *args:native_files(args[-1]))):
+            imported = pdms_sync.pull(self.service,tasks,self.project,[good['ref']])['items'][0]
+        state = PdmsSyncState(self.service.store, self.project)
+        state.update(failed, status='failed', error='Previous failure')
+        key = self.service.store.get(imported['id'])['task_id']
+        task = tasks.get(key)
+        deleted = tasks.delete(key, task['revision'])
+        self.assertTrue(deleted['deleted_at'])
+        self.assertEqual({row['status'] for row in state.listing([good, failed]).values()}, {'pending'})
+        tasks.restore(key, deleted['revision'])
+        self.assertEqual(state.listing([good, failed])[good['ref']]['status'], 'synced')
+        self.assertEqual(state.listing([good, failed])[failed['ref']]['status'], 'pending')
+
+    def test_deleted_legacy_site_does_not_display_previous_failures_in_pdms_catalogue(self):
+        from app.services.pdms_sync_state import PdmsSyncState
+
+        old_pipe = dict(name='/GONE',ref='=1/10',site='/S',zone='/PIPES')
+        old_fail = dict(name='/TRAY',ref='=1/11',site='/S',zone='/TRAYS')
+        current_fail = dict(name='/BROKEN',ref='=1/12',site='/S',zone='/PIPES')
+        external_fail = dict(name='/UNRELATED',ref='=1/13',site='/OTHER',zone='/Z')
+        state = PdmsSyncState(self.service.store, self.project)
+        previous = '2000-01-01T00:00:00+00:00'
+        state.update(old_pipe, status='synced', finished_at=previous)
+        state.update(old_fail, status='failed', finished_at=previous, error='Old error')
+        state.update(external_fail, status='failed', finished_at=previous, error='Other site')
+        tree = self.client.app.state.tree
+        tree.create('site', 'S', project_id=self.project['id'])
+        for row in (old_pipe, old_fail):
+            log = state.log_path(row['ref'])
+            log.parent.mkdir(parents=True)
+            log.write_text('Old log',encoding='utf-8')
+        state.begin([current_fail])
+        state.update(current_fail,status='failed',phase='',error='Current error')
+        rows = [old_pipe,old_fail,current_fail,external_fail]
+        with patch.object(pdms_sync,'inspect',return_value=rows):
+            response = self.client.post(f'/api/projects/{self.project["id"]}/pdms/read')
+        by_ref = {row['ref']:row['sync'] for row in response.json()['items']}
+        for row in (old_pipe,old_fail):
+            self.assertEqual(by_ref[row['ref']]['status'],'pending')
+            self.assertFalse(by_ref[row['ref']]['log_available'])
+            self.assertNotIn(row['ref'],state.records())
+            self.assertFalse(state.log_path(row['ref']).exists())
+        self.assertEqual(by_ref[current_fail['ref']]['error'],'Current error')
+        self.assertEqual(by_ref[external_fail['ref']]['error'],'Other site')
 
     def test_unexpected_failure_clears_running_and_waiting_states(self):
         from app.services.pdms_sync_state import PdmsSyncState

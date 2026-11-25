@@ -38,9 +38,9 @@ class PairedUnderlayTests(TestCase):
         self.assertEqual(saved['result']['pipe_cuts'],{'count':2,'native':False})
         self.assertEqual(original,{path.name:path.read_bytes() for path in directory.iterdir()})
         with zipfile.ZipFile(self.service.artifact(self.key,'delivery.zip')) as archive:
-            for name,value in original.items():
-                self.assertEqual(archive.read('inputs/'+('source.idf' if name.endswith('.idf') else name)),value)
-            self.assertFalse(any(name.startswith('native/') for name in archive.namelist()))
+            for name, value in original.items():
+                self.assertEqual(archive.read('TEST/' + name), value)
+            self.assertEqual(len(archive.namelist()), len(original) + 1)
         snapshot=json.loads(self.service.artifact(self.key,'snapshot.json').read_text(encoding='utf-8'))
         self.assertEqual(snapshot['layout_source'],'pdms-native-plt')
         self.assertEqual(sum(part.kind=='weld' for part in parse_idf(self.service.working_idf(self.key)).components),3)

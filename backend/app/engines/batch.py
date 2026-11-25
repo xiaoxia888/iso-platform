@@ -6,7 +6,9 @@ from threading import Thread
 import time
 
 from app.domain.models import InputError
+from app.engines.diagnostics import read_engine_log
 from app.engines.windows_job import ProcessTree
+from app.parsers.text import decode_text
 
 
 def copy_redacted_output(source, target, password):
@@ -23,6 +25,35 @@ def copy_redacted_output(source, target, password):
         target.flush()
 
 
+def append_engine_messages(directory, password, *files):
+    messages = []
+    for path in files:
+        if not path.is_file():
+            continue
+        raw = path.read_bytes()
+        if b'\x00' in raw:
+            continue
+        try:
+            text = decode_text(raw)
+        except InputError:
+            text = raw.decode('gb18030', errors='replace')
+        if password:
+            text = text.replace(password, '[REDACTED]')
+        if text.strip():
+            messages.append(f'\n--- {path.name} ---\n{text}\n')
+    if messages:
+        with (directory/'engine.log').open('a', encoding='utf-8') as stream:
+            stream.write(''.join(messages))
+    return read_engine_log(directory)
+
+
+def batch_environment(scratch):
+    environment = os.environ.copy()
+    environment.pop('AVEVA_NOCONSOLE', None)
+    environment.update(pdmsuser=str(scratch)+'\\', pdmswk=str(scratch)+'\\')
+    return environment
+
+
 def run_batch(install, module, settings, password, macro, directory, progress=lambda *_: None):
     if module not in {'IsoDraft', 'Paragon','Design'}:
         raise InputError('不支持的 PDMS 模块。')
@@ -32,9 +63,7 @@ def run_batch(install, module, settings, password, macro, directory, progress=la
         raise InputError('当前 PDMS 批处理入口不支持该密码中的空白或命令特殊字符。')
     scratch = directory/'scratch'
     scratch.mkdir(exist_ok=True)
-    environment = os.environ.copy()
-    environment.pop('AVEVA_NOCONSOLE', None)
-    environment.update(pdmsuser=str(scratch)+'\\', pdmswk=str(scratch)+'\\')
+    environment = batch_environment(scratch)
     command = ['cmd.exe', '/d', '/c', str(install/'pdms.bat'), module, 'BATCH', settings['project'],
                settings['user']+'/'+password, settings['mdb'], macro.as_posix()]
     started = time.monotonic()

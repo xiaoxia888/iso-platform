@@ -3,7 +3,113 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 
-test('native synchronization keeps success and failure states, exposes per-pipe logs, and uses warning/error feedback',async({page,request},info)=>{
+function verifyPairedDelivery(delivery: string, job: {name: string; inputs: unknown; pages: unknown}, cutIdf?: string, cutIds: string[] = []) {
+  const script = `
+import hashlib
+import json
+from pathlib import Path
+import sys
+import zipfile
+
+from app.domain.file_names import pipeline_stem
+from app.parsers.idf import parse_idf
+
+stem = pipeline_stem(sys.argv[2])
+pages = {page['stem'].casefold(): page['number'] for page in json.loads(sys.argv[3])}
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    idf = f'{stem}/{stem}.idf'
+    expected = {idf, f'{stem}/{stem}.pdf'} | {f'{stem}/{stem}_Sht_{page}.{ext}' for page in pages.values() for ext in ('hit', 'plt')}
+    assert set(archive.namelist()) == expected
+    for original in json.loads(sys.argv[4]):
+        name = Path(original['name'])
+        ext = name.suffix.lower()
+        if ext in ('.hit', '.plt', '.idf'):
+            delivered = idf if ext == '.idf' else f'{stem}/{stem}_Sht_{pages[name.stem.casefold()]}{ext}'
+            assert hashlib.sha256(archive.read(delivered)).hexdigest() == original['sha256'], delivered
+    if len(sys.argv) > 5:
+        before = parse_idf(archive.read(idf))
+        after = parse_idf(Path(sys.argv[5]).read_bytes())
+        cuts = json.loads(sys.argv[6])
+        assert sum(p.kind == 'weld' for p in after.components) - sum(p.kind == 'weld' for p in before.components) == len(cuts)
+        for name in (name for name in expected if name.endswith('.hit')):
+            assert all(('WELD_' + cut).encode('ascii') not in archive.read(name) for cut in cuts)
+`
+  execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),
+    ['-B', '-c', script, delivery, job.name, JSON.stringify(job.pages), JSON.stringify(job.inputs),
+      ...(cutIdf ? [cutIdf, JSON.stringify(cutIds)] : [])],
+    {cwd:path.resolve('../backend'), encoding:'utf-8', windowsHide:true})
+}
+
+test('native PDMS tree keeps arbitrary zone names and synchronizes only checked references', async ({ page, request }, info) => {
+  const created = await request.post('/api/projects', { data: {
+    name: `原生模型树-${Date.now()}`, profile_id: 'default', pdms_source: { project: 'SAM', mdb: '/SAMPLE' },
+  } })
+  expect(created.status()).toBe(201)
+  const project = await created.json()
+  const pending = { status: 'pending' }
+  const area = { site: '/AREA', site_ref: '=1/10' }
+  const items = [
+    { ...area, zone: '/W9-XY-01', zone_ref: '=1/20', name: '/P-01', ref: '=1/101', discipline: 'piping', sync: pending },
+    { ...area, zone: '/W9-XY-01', zone_ref: '=1/20', name: '/P-02', ref: '=1/102', discipline: 'unknown', sync: pending },
+    { ...area, zone: '/Y-30', zone_ref: '=1/21', name: '/TRAY-01', ref: '=1/103', discipline: 'cable_tray', sync: pending },
+    { ...area, zone: '/Y-31', zone_ref: '=1/22', name: '/DUCT-01', ref: '=1/104', discipline: 'hvac', sync: pending },
+    { site: '/AREA', site_ref: '=2/10', zone: '/W9-XY-01', zone_ref: '=2/20', name: '/P-OTHER', ref: '=2/101', discipline: 'piping', sync: pending },
+  ]
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  let submitted: string[] = []
+  await page.route(`**/api/projects/${project.id}/pdms/read`, route => route.fulfill({ json: {
+    items, source_format: 'idf+plt+hit', inventory_scope: 'site-zone-pipe',
+  } }))
+  await page.route(`**/api/projects/${project.id}/pdms/pull`, route => {
+    submitted = route.request().postDataJSON().refs
+    const sync = Object.fromEntries(submitted.map(ref => [ref, { status: 'synced' }]))
+    return route.fulfill({ json: { items: submitted.map(id => ({ id })), failed: [], source_format: 'idf+plt+hit', sync } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '项目管理', exact: true }).click()
+  await page.getByLabel('搜索项目', { exact: true }).fill(project.name)
+  const projectRow = page.getByRole('row').filter({ has: page.getByText(project.name, { exact: true }) })
+  await projectRow.getByRole('button', { name: '读取 PDMS', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const submit = (count: number) => dialog.getByRole('button', { name: `同步选中对象（${count}）`, exact: true })
+  const sites = dialog.getByRole('checkbox', { name: '选择 SITE /AREA', exact: true })
+  await expect(sites).toHaveCount(2)
+  await expect(submit(0)).toBeDisabled()
+  await sites.first().check()
+  await expect(submit(4)).toBeEnabled()
+  await expect(sites.last()).not.toBeChecked()
+  await sites.first().uncheck()
+  await dialog.getByRole('button', { name: '展开 SITE /AREA', exact: true }).first().click()
+  await expect(dialog.getByText('桥架', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('暖通', { exact: true })).toBeVisible()
+  const zone = dialog.getByRole('checkbox', { name: '选择 ZONE /W9-XY-01', exact: true })
+  await zone.check()
+  await expect(submit(2)).toBeEnabled()
+  await dialog.getByRole('button', { name: '展开 ZONE /W9-XY-01', exact: true }).click()
+  await dialog.getByRole('checkbox', { name: '选择 /P-01', exact: true }).uncheck()
+  await expect(zone).toHaveAttribute('aria-checked', 'mixed')
+  const unknown = dialog.getByRole('row').filter({ has: page.getByText('/P-02', { exact: true }) })
+  await expect(unknown.getByText('用途待确认', { exact: true })).toBeVisible()
+  await page.screenshot({ path: info.outputPath('pdms-inventory-tree.png') })
+  await dialog.getByRole('button', { name: '折叠 ZONE /W9-XY-01', exact: true }).click()
+  await expect(submit(1)).toBeEnabled()
+  const search = dialog.getByLabel('搜索原生管线', { exact: true })
+  await search.fill('TRAY-01')
+  await expect(dialog.getByText('1 个已选对象在筛选范围外。', { exact: true })).toBeVisible()
+  await dialog.getByRole('checkbox', { name: '选择 SITE /AREA', exact: true }).check()
+  await expect(submit(2)).toBeEnabled()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(submit(2)).toBeInViewport()
+  const sending = page.waitForResponse(response => response.url().endsWith(`/projects/${project.id}/pdms/pull`))
+  await submit(2).click()
+  expect((await sending).ok()).toBe(true)
+  expect(submitted.sort()).toEqual(['=1/102', '=1/103'])
+  await expect(dialog.getByText('本次成功 2 个，失败 0 个。', { exact: true })).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('native synchronization reports partial branch drawings and preserves the original diagnostics',async({page,request},info)=>{
   test.skip(process.env.PDMS_ISO_NATIVE_TEST!=='1','Native PDMS is opt-in for this local integration test')
   test.setTimeout(180_000)
   const created=await request.post('/api/projects',{data:{name:`同步状态验证-${Date.now()}`,profile_id:'default',pdms_source:{project:'SAM',mdb:'/SAMPLE',user:'SYSTEM'}}})
@@ -27,36 +133,48 @@ test('native synchronization keeps success and failure states, exposes per-pipe 
   }
   await page.getByLabel('搜索原生管线',{exact:true}).fill('')
   const pulling=page.waitForResponse(r=>r.url().endsWith(`/projects/${project.id}/pdms/pull`),{timeout:120_000})
-  await page.getByRole('button',{name:'同步选中管线（2）',exact:true}).click()
+  await page.getByRole('button',{name:'同步选中对象（2）',exact:true}).click()
   await expect(dialog.getByRole('table')).toBeVisible()
-  await expect(dialog.getByText('正在逐条同步，可搜索、翻页查看进度。',{exact:true})).toBeVisible()
+  await expect(dialog.getByText('正在同步，可展开节点查看进度。',{exact:true})).toBeVisible()
   const response=await pulling;expect(response.ok()).toBe(true)
-  const value=await response.json();expect(value.items).toHaveLength(1);expect(value.failed).toHaveLength(1)
-  await expect(page.locator('[data-sonner-toast][data-type="warning"]')).toContainText('已同步 1 条管线，1 条失败')
+  const value=await response.json();expect(value.items).toHaveLength(3);expect(value.failed).toHaveLength(0)
+  await expect(page.locator('[data-sonner-toast][data-type="warning"]')).toContainText('已同步 1 个对象，部分出图 1 个')
   const success=dialog.getByRole('row').filter({has:page.getByText('/100-B-1',{exact:true})})
+  await page.getByLabel('搜索原生管线',{exact:true}).fill('/100-B-1')
   await expect(success.getByText('已同步',{exact:true})).toBeVisible()
-  await page.getByRole('combobox',{name:'筛选同步状态',exact:true}).selectOption('failed')
-  const failed=dialog.getByRole('row').filter({has:page.getByText('/100-C-15',{exact:true})})
-  await expect(failed).toContainText('33:195');await expect(failed.getByRole('checkbox')).toBeChecked()
+  await page.getByLabel('搜索原生管线',{exact:true}).fill('')
+  await page.getByRole('combobox',{name:'筛选同步状态',exact:true}).selectOption('partial')
+  const partial=dialog.getByRole('row').filter({has:page.getByText('/100-C-15',{exact:true})})
+  await expect(partial).toContainText('已出图 2/3 条支路 · 2 页')
+  await expect(partial).toContainText('DOUBLEBACK PIPE')
+  await expect(partial.getByRole('checkbox')).toBeChecked()
   await expect(page.getByRole('button',{name:'关闭',exact:true})).toBeInViewport()
   await page.screenshot({path:info.outputPath('sync-partial-failure.png')})
-  const downloading=page.waitForEvent('download');await failed.getByRole('link',{name:'下载引擎日志',exact:true}).click()
+  const downloading=page.waitForEvent('download');await partial.getByRole('link',{name:'下载引擎日志',exact:true}).click()
   const download=await downloading;expect(download.suggestedFilename()).toBe('pdms-engine.log')
   const log=await fs.readFile((await download.path())!,'utf-8');expect(log).toContain('BRANCH /100-C-12-B4 is not in the network')
+  expect(log).toContain('--- DETAIL BRANCH /100-C-12-B3 ---')
+  expect(log).toContain('DATA FAULT, DOUBLEBACK PIPE')
   expect(log).toContain('[REDACTED]')
   await page.getByRole('button',{name:'关闭',exact:true}).click();await open()
+  await page.getByLabel('搜索原生管线',{exact:true}).fill('/100-B-1')
   await expect(success.getByText('已同步',{exact:true})).toBeVisible()
-  await page.getByRole('combobox',{name:'筛选同步状态',exact:true}).selectOption('failed')
-  await expect(failed).toContainText('33:195')
+  await page.getByLabel('搜索原生管线',{exact:true}).fill('')
+  await page.getByRole('combobox',{name:'筛选同步状态',exact:true}).selectOption('partial')
+  await expect(partial).toContainText('DOUBLEBACK PIPE')
   await page.setViewportSize({width:768,height:900})
-  await expect(page.getByRole('button',{name:'同步选中管线（0）',exact:true})).toBeInViewport()
+  await expect.poll(() => dialog.evaluate(element => {
+    const bounds = element.getBoundingClientRect()
+    return bounds.left > 0 && bounds.right < window.innerWidth
+  })).toBe(true)
+  await expect(page.getByRole('button',{name:'同步选中对象（0）',exact:true})).toBeInViewport()
   await page.screenshot({path:info.outputPath('sync-failure-narrow.png')})
-  await failed.getByRole('checkbox').check()
+  await partial.getByRole('checkbox').check()
   const retrying=page.waitForResponse(r=>r.url().endsWith(`/projects/${project.id}/pdms/pull`),{timeout:120_000})
-  await page.getByRole('button',{name:'同步选中管线（1）',exact:true}).click()
+  await page.getByRole('button',{name:'同步选中对象（1）',exact:true}).click()
   expect((await retrying).ok()).toBe(true)
-  await expect(page.locator('[data-sonner-toast][data-type="error"]')).toContainText('同步失败：1 条管线')
-  await expect(failed).toContainText('同步失败');expect(polls.length).toBeGreaterThan(0);expect(errors).toEqual([])
+  await expect(page.locator('[data-sonner-toast][data-type="warning"]')).toContainText('部分出图 1 个')
+  await expect(partial).toContainText('已出图 2/3 条支路');expect(polls.length).toBeGreaterThan(0);expect(errors).toEqual([])
   await page.getByRole('button',{name:'关闭',exact:true}).click()
 })
 
@@ -74,9 +192,11 @@ test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and 
   const row=page.getByRole('row').filter({has:page.getByText(project.name,{exact:true})})
   await row.getByRole('button',{name:`配置项目 ${project.name}`,exact:true}).click()
   await expect(page.getByLabel('绑定 PDMS 工程',{exact:true})).toBeChecked()
-  await expect(page.getByLabel('PDMS 工程代码',{exact:true})).toHaveValue('SAM')
+  const projectSelect = page.getByLabel('PDMS 工程',{exact:true})
+  await expect(projectSelect).toHaveValue('SAM')
+  await expect(projectSelect.locator('option:checked')).toHaveText(/^Sample$/i)
   await expect(page.getByLabel('PDMS MDB',{exact:true})).toHaveValue('/SAMPLE')
-  await expect(page.getByLabel('PDMS 原生出图选项文件',{exact:true})).toBeAttached()
+  await expect(page.getByLabel('PDMS 工程出图模板',{exact:true})).toBeAttached()
   await expect(page.getByRole('button',{name:'保存项目',exact:true})).toBeInViewport()
   await page.screenshot({path:info.outputPath('source-binding.png')})
   await page.getByRole('button',{name:'取消',exact:true}).click()
@@ -91,7 +211,7 @@ test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and 
   await page.getByRole('checkbox',{name:'选择 /100-B-1',exact:true}).check()
   const pulling=page.waitForResponse(r=>r.url().endsWith(`/projects/${project.id}/pdms/pull`),{timeout:120_000})
   await page.screenshot({path:info.outputPath('source-selection.png')})
-  await page.getByRole('button',{name:'同步选中管线（1）',exact:true}).click()
+  await page.getByRole('button',{name:'同步选中对象（1）',exact:true}).click()
   const pulled=await pulling;expect(pulled.ok()).toBe(true)
   const result=await pulled.json();expect(result.failed).toEqual([]);expect(result.items).toHaveLength(1);expect(result.source_format).toBe('idf+plt+hit')
   await expect(page.getByRole('dialog').getByRole('table').getByText('已同步',{exact:true})).toBeVisible()
@@ -119,9 +239,7 @@ test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and 
   expect(snapshot.layout_source).toBe('pdms-native-plt');expect(snapshot.drawing_template).toBeNull()
   const delivery=info.outputPath('native-delivery.zip')
   await fs.writeFile(delivery,await(await request.get(`/api/jobs/${job.id}/files/delivery.zip`)).body())
-  const verifier="import sys,zipfile,json,hashlib; z=zipfile.ZipFile(sys.argv[1]); expected=json.loads(sys.argv[2]); print(json.dumps({r['name']:hashlib.sha256(z.read('inputs/'+('source.idf' if r['name'].endswith('.idf') else r['name']))).hexdigest()==r['sha256'] for r in expected}))"
-  const hashes=JSON.parse(execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),['-B','-c',verifier,delivery,JSON.stringify(original)],{encoding:'utf-8',windowsHide:true}))
-  expect(Object.values(hashes).every(Boolean)).toBe(true)
+  verifyPairedDelivery(delivery,job)
   expect(job.summary.welds).toBeGreaterThan(0)
   expect(job.hierarchy.site_name).toBe(pipe.site.replace(/^\//,''))
   expect(job.hierarchy.zone_name).toBe(pipe.zone.replace(/^\//,''))
@@ -151,7 +269,7 @@ test('an older IDF-only backend is rejected before synchronization can overwrite
   await page.getByLabel('搜索项目',{exact:true}).fill(project.name)
   await page.getByRole('row').filter({has:page.getByText(project.name,{exact:true})}).getByRole('button',{name:'读取 PDMS',exact:true}).click()
   await expect(page.getByRole('alert')).toContainText('旧版单 IDF 同步')
-  await expect(page.getByRole('button',{name:'同步选中管线（0）',exact:true})).toBeDisabled()
+  await expect(page.getByRole('button',{name:'同步选中对象（0）',exact:true})).toBeDisabled()
   expect(pulls).toEqual([])
 })
 
@@ -168,7 +286,8 @@ test('native 100-C-12 stock cuts use leaders on unchanged PLT while manual numbe
   expect(job.material_issues).toEqual([]);expect(job.pipe_cuts.count).toBe(2);expect(job.pipe_cuts.pending).toBe(false)
   const original=job.inputs
   const cutting=await request.get(`/api/jobs/${job.id}/working-idf`);expect(cutting.ok()).toBe(true)
-  const workingText=(await cutting.body()).toString('ascii');expect(workingText).toContain('WELD_')
+  const workingIdf=info.outputPath('c12-working.idf')
+  await fs.writeFile(workingIdf,await cutting.body())
   const cut=job.welds.find((row:{source:string})=>row.source==='split')
   job=await(await request.patch(`/api/jobs/${job.id}/welds/${cut.weld_id}`,{data:{revision:job.revision,number:'C12-CUT',classification:'shop'}})).json()
   const normal=job.welds.find((row:{source:string})=>row.source!=='split')
@@ -186,9 +305,7 @@ test('native 100-C-12 stock cuts use leaders on unchanged PLT while manual numbe
   const snapshot=await(await request.get(`/api/jobs/${job.id}/files/snapshot.json`)).json()
   expect(snapshot.layout_source).toBe('pdms-native-plt');expect(snapshot.drawing_template).toBeNull()
   const delivery=info.outputPath('c12-delivery.zip');await fs.writeFile(delivery,await(await request.get(`/api/jobs/${job.id}/files/delivery.zip`)).body())
-  const verifier="import sys,zipfile,json,hashlib; from pathlib import Path; sys.path.insert(0,str(Path('../backend').resolve())); from app.parsers.idf import parse_idf; z=zipfile.ZipFile(sys.argv[1]); expected=json.loads(sys.argv[2]); count=lambda n:sum(p.kind=='weld' for p in parse_idf(z.read(n)).components); hits='\\n'.join(z.read(n).decode('gb18030',errors='replace') for n in z.namelist() if n.startswith('inputs/') and n.endswith('.hit')); print(json.dumps({'originals':all(hashlib.sha256(z.read('inputs/'+('source.idf' if r['name'].endswith('.idf') else r['name']))).hexdigest()==r['sha256'] for r in expected),'added_welds':count('drawing.idf')-count('inputs/source.idf'),'cut_hits':any('WELD_'+i in hits for i in json.loads(sys.argv[3]))}))"
-  const proof=JSON.parse(execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),['-B','-c',verifier,delivery,JSON.stringify(original),JSON.stringify(cuts.map((row:{weld_id:string})=>row.weld_id))],{encoding:'utf-8',windowsHide:true}))
-  expect(proof).toEqual({originals:true,added_welds:2,cut_hits:false})
+  verifyPairedDelivery(delivery,job,workingIdf,cuts.map((row:{weld_id:string})=>row.weld_id))
   await page.setViewportSize({width:1366,height:768});await page.goto('/')
   await page.getByRole('button',{name:'项目管理',exact:true}).click();await page.getByLabel('搜索项目',{exact:true}).fill(project.name)
   await page.getByRole('row').filter({has:page.getByText(project.name,{exact:true})}).getByRole('button',{name:'维护目录',exact:true}).click()
@@ -201,5 +318,5 @@ test('native 100-C-12 stock cuts use leaders on unchanged PLT while manual numbe
   await expect(page.getByRole('img',{name:/100-C-12 第 1 页焊口标注图/})).toBeVisible()
   await expect(page.getByRole('button',{name:'100-C-12',exact:true})).toBeVisible()
   await page.screenshot({path:info.outputPath('c12-plt-underlay.png')})
-  await fs.writeFile(info.outputPath('c12-proof.json'),JSON.stringify({proof,result:job.result,cut_ids:cuts.map((row:{weld_id:string})=>row.weld_id)},null,2))
+  await fs.writeFile(info.outputPath('c12-proof.json'),JSON.stringify({result:job.result,cut_ids:cuts.map((row:{weld_id:string})=>row.weld_id)},null,2))
 })

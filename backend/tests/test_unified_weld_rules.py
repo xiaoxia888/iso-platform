@@ -138,6 +138,46 @@ class UnifiedWeldRulesTests(unittest.TestCase):
 
 
 class WeldEndTests(unittest.TestCase):
+    def test_named_mismatched_end_uses_local_flange_weld_and_reports_a_note(self):
+        for mode in ('platform', 'deal-end', 'idf-auto'):
+            with self.subTest(mode=mode):
+                local = endpoint('B', mode, 'flange', 'A')
+                peer = endpoint('A', mode, other='B' if mode == 'idf-auto' else '')
+                flange, reducer = local[1].components[0], peer[1].components[0]
+                flange.skey = 'FLSO'
+                flange.segments = [tuple(flange.ports)]
+                reducer.kind, reducer.skey = 'reducer', 'RNSC'
+                reducer.ports = [(0, 0, 0), (-100, 0, 0)]
+                reducer.segments = [tuple(reducer.ports)]
+                peer[0]['rules']['threaded_weld_mode'] = 'explicit'
+
+                plans = build_end_plans([peer, local])
+                self.assertEqual(plans, build_end_plans([local, peer]))
+                record, = plans['B']['additions']
+                self.assertEqual((record['kind'], record['pair_basis']), ('so', 'local-port-type'))
+                self.assertEqual(record['peer']['job_id'], 'A')
+                note, = plans['B']['notes']
+                self.assertEqual((note['resolution'], note['local_port']['end_type'], note['other_port']['end_type']),
+                                 ('retained-local', 'BW', 'SC'))
+                self.assertFalse(plans['B']['issues'] or plans['A']['issues'] or plans['A']['additions'])
+                row, = build_welds(local[1], WeldRules(), split_plan=[], boundaries=[record], number=False)[0]
+                self.assertEqual((row['kind'], row['other_pipeline'], row['review_notes']), ('so', 'A', []))
+
+    def test_mismatched_end_requires_unique_evidence_and_keeps_one_reciprocal_owner(self):
+        first = endpoint('A', 'platform', other='B')
+        second = endpoint('B', 'platform', other='A')
+        second[1].components[0].skey = 'ELSW'
+        plans = build_end_plans([first, second])
+        row, = plans['A']['additions']
+        self.assertEqual(row['kind'], 'bw')
+        self.assertFalse(plans['B']['additions'])
+        self.assertEqual(len(plans['B']['suppressed_ports']), 1)
+
+        second[1].boundaries.clear()  # The ports face the same way.
+        plan = build_end_plans([first, second])['A']
+        self.assertFalse(plan['additions'])
+        self.assertEqual(len(plan['issues']), 1)
+
     def test_threaded_end_in_explicit_mode_requires_a_weld_record(self):
         for mode in ('platform', 'idf-auto', 'deal-end'):
             with self.subTest(mode=mode):

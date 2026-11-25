@@ -45,9 +45,36 @@ def is_weldable(component):
     return True
 
 
+def continuous_stock(a, side_a, b, side_b):
+    if (a.material, a.bore, a.spec) != (b.material, b.bore, b.spec):
+        return False
+    va = tuple(y-x for x, y in zip(a.ports[side_a], a.ports[1-side_a]))
+    vb = tuple(y-x for x, y in zip(b.ports[side_b], b.ports[1-side_b]))
+    lengths = math.hypot(*va)*math.hypot(*vb)
+    return bool(lengths and sum(x*y for x, y in zip(va, vb))/lengths <= -.99999)
+
+
+def sheet_tube_joins(model):
+    """Find implicit straight tubes divided by an IDF drawing-sheet break."""
+    tubes = {part.line: part for part in model.components if part.code == 100 and len(part.ports) == 2}
+    previous, page_break = None, False
+    joins = set()
+    for record in model.records:
+        if record.code == -38:
+            page_break = record.text.strip() == '++++'
+        elif record.code >= 0 and record.code != 149:
+            current = tubes.get(record.line)
+            if (page_break and previous and current and point_key(previous.ports[1], 1) == point_key(current.ports[0], 1)
+                    and continuous_stock(previous, 1, current, 0)):
+                joins.add(frozenset((previous.id, current.id)))
+            previous, page_break = current, False
+    return joins
+
+
 def stock_runs(model):
     """Join continuous stock across attachment records and tube continuations."""
     pipes = [component for component in model.components if counted_tube(component)]
+    page_joins = sheet_tube_joins(model)
     supports = {point_key(point, 1) for component in model.components if component.kind == 'support' for point in component.ports}
     wall_roots = {point_key(component.segments[0][1], 1) for component in model.components
                   if is_wall_branch(component) and component.segments}
@@ -62,14 +89,10 @@ def stock_runs(model):
             continue
         (left, side_a), (right, side_b) = endpoints
         a, b = pipes[left], pipes[right]
-        if point not in supports and point not in wall_roots and a.reference != b.reference:
+        if (point not in supports and point not in wall_roots and a.reference != b.reference
+                and frozenset((a.id, b.id)) not in page_joins):
             continue
-        if (a.material, a.bore, a.spec) != (b.material, b.bore, b.spec):
-            continue
-        va = tuple(y-x for x, y in zip(a.ports[side_a], a.ports[1-side_a]))
-        vb = tuple(y-x for x, y in zip(b.ports[side_b], b.ports[1-side_b]))
-        lengths = math.hypot(*va)*math.hypot(*vb)
-        if not lengths or sum(x*y for x, y in zip(va, vb))/lengths > -.99999:
+        if not continuous_stock(a, side_a, b, side_b):
             continue
         adjacency[left].add(right)
         adjacency[right].add(left)
@@ -303,6 +326,7 @@ def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: Weld
             add(point,components+explicit,'explicit')
         else:
             add(point,owners+explicit,'explicit')
+    page_joins = sheet_tube_joins(model)
     for key, components in nodes.items():
         if key in explicit_at:
             continue
@@ -311,6 +335,8 @@ def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: Weld
         components=[c for c in components if c not in attachments]
         eligible = [component for component in components if is_weldable(component)]
         if len(eligible) < 2 or reference_connection(eligible):
+            continue
+        if page_joins and len(eligible) == 2 and frozenset(c.id for c in eligible) in page_joins:
             continue
         if all(component.kind == 'pipe' for component in eligible) and key in supports:
             continue

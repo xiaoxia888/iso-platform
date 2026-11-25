@@ -42,7 +42,7 @@ class NativeCutTests(unittest.TestCase):
             job['welds']=[row for row in job['welds'] if row['source']!='split']
             self.assertTrue(jobs.needs_native(job),'Removing cuts must also invalidate native geometry')
 
-    def test_delivery_contains_modified_idf_and_preserves_uploaded_source(self):
+    def test_paired_delivery_keeps_source_idf_and_exposes_modified_idf_separately(self):
         with TemporaryDirectory() as temp:
             jobs=Jobs(Path(temp),start_worker=False);self.addCleanup(jobs.close)
             job=jobs.create('paired',bundle(),rules=WeldRules(cs_length_m=2))
@@ -54,11 +54,10 @@ class NativeCutTests(unittest.TestCase):
             rewritten=parse_idf(jobs.artifact(job['id'],'drawing.idf').read_bytes())
             self.assertEqual(sum(part.kind=='weld' for part in rewritten.components),3)
             with zipfile.ZipFile(jobs.artifact(job['id'],'delivery.zip')) as archive:
-                self.assertEqual(archive.read('inputs/source.idf'),idf())
-                self.assertEqual(archive.read('drawing.idf'),jobs.artifact(job['id'],'drawing.idf').read_bytes())
-                manifest=json.loads(archive.read('pipe-cuts.json'))
-                self.assertEqual(len(manifest['welds']),2)
-                self.assertTrue(all(row['number'] for row in manifest['welds']))
+                self.assertEqual(archive.read('TEST/TEST.idf'),idf())
+            manifest=json.loads(jobs.artifact(job['id'],'pipe-cuts.json').read_bytes())
+            self.assertEqual(len(manifest['welds']),2)
+            self.assertTrue(all(row['number'] for row in manifest['welds']))
     def test_inserted_weld_cannot_become_locator_owner_for_a_different_joint(self):
         from app.engines.pipe_cuts import embed_pipe_cuts
         source=idf([geometry(125,(4500,0,0),(4600,0,0),skey='CABW')]);model=parse_idf(source)

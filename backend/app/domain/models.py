@@ -87,6 +87,7 @@ class Sheet:
     hits: list[Hit]
     base_pdf: str = ''
     pdf_offset: Point2 = (0., 0.)
+    pdf_page: int = 0
 
 
 class InputError(ValueError):

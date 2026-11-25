@@ -5,6 +5,7 @@ from unittest import TestCase
 
 from app.domain.models import InputError
 from app.engines.native_bundle import export_macro, collect_bundle
+from app.engines.iso_options import isolated_options
 from tests.fixtures import bundle
 
 
@@ -32,10 +33,30 @@ class NativeBundleTests(TestCase):
     def test_export_uses_native_detail_and_initializes_fonts_without_editing_model(self):
         macro=export_macro('/TEST',Path('C:/original.met'),Path('C:/export'))
         self.assertLess(macro.index('TTFONT INIT'),macro.index('$M'))
-        for text in ['DETAIL PIPE /TEST','HYPERPLANT ON','TRANSFERFILENAME','MARK DETAIL OFF','MARK REVISION OFF']:
+        for text in ['DETAIL PIPE /TEST','HYPERPLANT ON','TRANSFERFILENAME','MARK DETAIL OFF',
+                     'MARK REVISION OFF','MARK IGNORE ON','REPEATABILITY OFF','FILE SET PDF NOVIEW',
+                     'MESSAGEFILENAME "C:/export/isodraft-messages.txt"']:
             self.assertIn(text,macro)
         for text in ['CHECK PIPE','PROCESS TRANSFERFILE','SAVEWORK','SAVE\n']:
             self.assertNotIn(text,macro)
+
+    def test_template_keeps_layout_and_resources_but_export_controls_file_outputs(self):
+        data = (b'Options Default\nSize A3\nUnderlayplot /%SAMISO%/und/frame.plt\n'
+                b'File "C:/issued/pipe" SINGLE\nFile SET PDF Noview\n'
+                b'MessageFilename /original/log OVERWRITE\nMatlistFile "C:/issued/mat"\n'
+                b'Postprocess "external-command"\nRepeatability On\nMark Revision On\n')
+        self.assertEqual(isolated_options(data),
+                         b'OPTIONS DEFAULT\nSize A3\nUnderlayplot /%SAMISO%/und/frame.plt\nFile SET PDF Noview\n')
+        for command in (b'SAVEWORK', b'$M "another.mac"', b'Size A2; SAVEWORK'):
+            with self.subTest(command=command), self.assertRaises(InputError):
+                isolated_options(b'Options Default\n'+command)
+
+    def test_template_preserves_multiline_table_headings_and_accepts_macro_end(self):
+        table = b"TextPosition WeldTable Corner BL\r\n  Column 1 Heading ' WELD\r\n NO' Fill WLDP Width 6\r\n"
+        source = b'Options Default\r\nFINCH Distance\r\n'+table+b'$.\r\n'
+        expected = (b'OPTIONS DEFAULT\nFINCH Distance\nTextPosition WeldTable Corner BL\n'
+                    b"Column 1 Heading ' WELD\n NO' Fill WLDP Width 6\n")
+        self.assertEqual(isolated_options(source), expected)
 
     def test_native_bundle_is_complete_and_all_original_bytes_are_preserved(self):
         with TemporaryDirectory() as temporary:

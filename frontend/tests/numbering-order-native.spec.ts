@@ -81,24 +81,48 @@ test('main-first physical cuts survive manual edits, native drawing and paired r
     expect(current.number).toBe(number);expect(current.classification).toBe('field')
   }
   const zip=info.outputPath('delivery.zip'),pdf=info.outputPath('drawing.pdf'),layout=info.outputPath('layout.json')
-  for(const [file,dest] of [['delivery.zip',zip],['drawing.pdf',pdf],['layout.json',layout],['drawing.idf',info.outputPath('drawing.idf')]]) {
+  const cutReport=info.outputPath('pipe-cuts.json')
+  for(const [file,dest] of [['delivery.zip',zip],['drawing.pdf',pdf],['layout.json',layout],['pipe-cuts.json',cutReport]]) {
     const response=await request.get(`/api/jobs/${id}/files/${file}`);expect(response.ok()).toBe(true)
     await fs.writeFile(dest,await response.body())
   }
-  const check="import sys,json,zipfile,pymupdf; from app.parsers.idf import parse_idf; z=zipfile.ZipFile(sys.argv[1]); original=parse_idf(z.read('inputs/source.idf')); modified=parse_idf(z.read('drawing.idf')); report=json.loads(z.read('pipe-cuts.json')); d=pymupdf.open(sys.argv[2]); layout=json.load(open(sys.argv[3],encoding='utf-8')); labels=[''.join(chr(c[0]) for c in s['chars']).strip() for p,m in zip(d,layout) for s in p.get_texttrace()[m['base_text_spans']:]]; print(json.dumps({'before':sum(c.kind=='weld' for c in original.components),'after':sum(c.kind=='weld' for c in modified.components),'report':report,'files':z.namelist(),'labels':labels})); z.extractall(sys.argv[4])"
+  const check=`
+import json
+from pathlib import Path
+import sys
+import zipfile
+import pymupdf
+from app.domain.file_names import pipeline_stem
+from app.parsers.idf import parse_idf
+
+stem = pipeline_stem(sys.argv[7])
+with zipfile.ZipFile(sys.argv[1]) as archive, pymupdf.open(sys.argv[2]) as document:
+    original = parse_idf(Path(sys.argv[5]).read_bytes())
+    modified = parse_idf(archive.read(f'{stem}/{stem}.idf'))
+    layout = json.loads(Path(sys.argv[3]).read_text(encoding='utf-8'))
+    report = json.loads(Path(sys.argv[6]).read_text(encoding='utf-8'))
+    expected = {f'{stem}/{stem}.idf', f'{stem}/{stem}.pdf'} | {f"{stem}/{stem}_Sht_{page['number']}.{ext}" for page in json.loads(sys.argv[8]) for ext in ('plt', 'hit')}
+    assert set(archive.namelist()) == expected
+    labels = [''.join(chr(c[0]) for c in s['chars']).strip()
+              for page, meta in zip(document, layout) for s in page.get_texttrace()[meta['base_text_spans']:]]
+    print(json.dumps({'before':sum(c.kind=='weld' for c in original.components),
+                      'after':sum(c.kind=='weld' for c in modified.components), 'report':report, 'stem':stem, 'labels':labels}))
+    archive.extractall(sys.argv[4])
+`
   const extracted=info.outputPath('unpacked')
-  const summary=JSON.parse(execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),['-B','-c',check,zip,pdf,layout,extracted],{cwd:path.resolve('../backend'),encoding:'utf-8',windowsHide:true}))
+  const summary=JSON.parse(execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),
+    ['-B','-c',check,zip,pdf,layout,extracted,source!,cutReport,job.name,JSON.stringify(job.pages)],
+    {cwd:path.resolve('../backend'),encoding:'utf-8',windowsHide:true}))
   expect(summary.after-summary.before).toBe(3)
   expect(summary.report.native_files_contain_cuts).toBe(true)
-  expect(summary.files.filter((name:string)=>name.startsWith('native/') && name.endsWith('.idf'))).toEqual(['native/drawing.idf'])
-  expect(summary.files.filter((name:string)=>name.endsWith('.dxf')).length).toBeGreaterThan(0)
   expect(summary.labels.sort()).toEqual(job.welds.map((row:{number:string})=>row.number).sort())
-  const nativeNames=(await fs.readdir(path.join(extracted,'inputs'))).filter(name=>/\.(plt|hit|pdf)$/i.test(name))
+  const delivered=path.join(extracted,summary.stem)
+  const nativeNames=await fs.readdir(delivered)
   const replayResult=await page.evaluate(async ({url,entries})=>{
     const form=new FormData();form.append('mode','paired');form.append('project_id',entries.project)
     for(const file of entries.files)form.append('files',new Blob([new Uint8Array(file.data)]),file.name)
     const response=await fetch(url,{method:'POST',body:form});return {status:response.status,job:await response.json()}
-  },{url:'/api/jobs',entries:{project:project.id,files:await Promise.all(['drawing.idf',...nativeNames].map(async name=>({name,data:Array.from(await fs.readFile(path.join(extracted,name==='drawing.idf'?name:path.join('inputs',name))))})))}})
+  },{url:'/api/jobs',entries:{project:project.id,files:await Promise.all(nativeNames.map(async name=>({name,data:Array.from(await fs.readFile(path.join(delivered,name)))})))}})
   expect(replayResult.status,JSON.stringify(replayResult.job)).toBe(201)
   expect(replayResult.job.summary.welds).toBe(job.summary.welds)
   expect(replayResult.job.summary.located).toBe(job.summary.welds)

@@ -43,7 +43,14 @@ class DrawingTaskTests(unittest.TestCase):
         rows = list(csv.DictReader(io.StringIO(self.tasks.artifact(task['id'],'welds.csv').read_text(encoding='utf-8-sig'))))
         self.assertEqual(len(rows),100);self.assertEqual(len({row['管线号'] for row in rows}),100)
         with zipfile.ZipFile(self.tasks.artifact(task['id'],'delivery.zip')) as archive:
-            self.assertEqual(sum(name.startswith('pipelines/') for name in archive.namelist()),100)
+            expected = set()
+            for index in range(100):
+                name = f'LINE-{index:03}'
+                expected.update((f'{name}/{name}.idf', f'{name}/{name}.pdf'))
+                expected.update(f'{name}/{name}_Sht_{page}.{extension}' for page in (1, 2) for extension in ('plt', 'hit'))
+            self.assertEqual(set(archive.namelist()), expected)
+            inputs = [(name, archive.read(name)) for name in expected if name.startswith('LINE-007/') and not name.endswith('.pdf')]
+        self.assertEqual(self.tasks.create('paired', inputs)['summary']['pipelines'], 1)
 
     def test_folder_paths_repeated_basenames_and_flat_pipeline_names_are_grouped(self):
         task = self.tasks.create('restore',[(f'root/P{i}/same.idf',idf().replace(b'TEST',f'P{i}'.encode())) for i in range(2)] + [('root/readme.txt',b'ignore')])

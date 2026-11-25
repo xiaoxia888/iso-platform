@@ -5,7 +5,6 @@ from collections import Counter
 import html
 import json
 from pathlib import Path
-import zipfile
 
 import pymupdf
 
@@ -16,6 +15,7 @@ from app.rendering.plt_pdf import draw_plt_base
 from app.domain.weld_table import FIELDS, table_cells
 from app.domain.location_state import effective_location_status,location_notes
 from app.rendering.label_geometry import diamond
+from app.rendering.workbook import table_workbook
 from app.services.components.tables import export_tables
 
 PT = 72/25.4
@@ -28,6 +28,23 @@ def write_weld_table(path: Path, welds):
         for row in welds:
             cells = table_cells(row)
             writer.writerow([cells[name] for name in FIELDS])
+
+
+def weld_workbook(welds):
+    headers = [*FIELDS[:3], '接口类型', '相邻管线号', *FIELDS[3:]]
+    widths = {'管线号': 35, '相邻管线号': 35, '描述1': 54, '描述2': 54}
+    widths.update(dict.fromkeys(('元件1坐标', '元件2坐标', '焊点位置'), 30))
+
+    def values():
+        for weld in welds:
+            cells = table_cells(weld)
+            peer = weld.get('other_pipeline') or ''
+            cells.update({'接口类型': '跨线口' if peer or weld['source'] == 'boundary' else '', '相邻管线号': peer})
+            yield [cells[name] for name in headers]
+
+    type_column = headers.index('接口类型')
+    return table_workbook('焊口表', headers, [widths.get(name, 16) for name in headers], values(),
+                          highlight=lambda row: row[type_column] == '跨线口')
 
 
 def svg_document(sheet, placements=()):
@@ -130,10 +147,6 @@ def render_drawings(sheets, welds, output: Path, snapshot):
     issues.extend({'weld_id': item['weld_id'], 'number': item['number'], 'reason': item.get('error') or '编号框与图面内容重叠，需复核。'}
                   for page_audit in audit for item in page_audit['placements'] if item.get('error') or item.get('overlap'))
     (output/'issues.json').write_text(json.dumps(issues, ensure_ascii=False, indent=2), encoding='utf-8')
-    with zipfile.ZipFile(output/'delivery.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(output.iterdir()):
-            if path.suffix != '.zip':
-                archive.write(path, path.name)
     rendered_ids=list(dict.fromkeys(item['weld_id'] for page in audit for item in page['placements'] if not item.get('error')))
     rendered_objects=[identity[key] for key in rendered_ids]
     rendered_weld_ids=[row['object_id'] for row in rendered_objects if row['object_type']=='weld']
@@ -151,5 +164,5 @@ def render_drawings(sheets, welds, output: Path, snapshot):
             'component_annotations':len(rendered_ids)-len(rendered_weld_ids),'total_annotated':len(rendered_ids),
             'unresolved': sum(bool(row.get('number')) and not row['location'] for row in business_welds),
             'component_unresolved':sum(not row['location'] for row in component_rows),'issues': len(issues),
-            'files': ['drawing.pdf', 'welds.csv', 'welds.json', 'snapshot.json', 'layout.json', 'issues.json', 'components.json','delivery.zip',*component_files]
+            'files': ['drawing.pdf', 'welds.csv', 'welds.json', 'snapshot.json', 'layout.json', 'issues.json', 'components.json',*component_files]
                      + [f'page-{sheet.number}.svg' for sheet in sheets]}

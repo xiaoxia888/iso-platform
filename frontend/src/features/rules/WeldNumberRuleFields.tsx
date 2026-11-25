@@ -29,7 +29,7 @@ const splitOptions = [
 ] as const
 const endOptions = [
   { value: 'platform', label: '配对确认' },
-  { value: 'idf-auto', label: '双向引用确认', description: '端口须相互引用、连接形式兼容，且相距小于 0.5 mm。' },
+  { value: 'idf-auto', label: '双向引用确认', description: '端口须相互引用且相距小于 0.5 mm。重合端口的端型差异保留为接口说明。' },
   { value: 'deal-end', label: '按管件端口补焊', description: '允许为引用相邻管线的空闲管件端口补焊。' },
 ] as const
 const threadedOptions = [

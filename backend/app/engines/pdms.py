@@ -7,36 +7,46 @@ import re
 import time
 
 from app.domain.models import InputError
-from app.engines.batch import copy_redacted_output, run_batch
+from app.engines.batch import append_engine_messages, copy_redacted_output, run_batch
 from app.engines.e3d import prepare_ascii_transfer
 from app.engines.localized_text import normalize_pdf_pages, restore_unicode
 from app.engines.templates import apply_template
 from app.engines.pipe_cuts import embed_pipe_cuts, restore_original_ids
 from app.engines.idf_format import arrange_pipe_start_supports, normalize_transfer_fields
-from app.engines.diagnostics import native_diagnostics
+from app.engines.diagnostics import native_diagnostics, pdms_error
 from app.engines.component_locators import component_locators
 from app.parsers.idf import parse_idf
-from app.parsers.text import decode_text
 from app.services.bundles import pair_sheets
 
 
-def validate_settings(settings):
+def validate_install(path):
     if os.name != 'nt':
         raise InputError('IDF 还原引擎需要 Windows；配套文件模式不依赖 PDMS。')
-    install = Path(settings.get('install', '')).resolve()
+    install = Path(path).resolve()
     if not (install/'pdms.bat').is_file():
         raise InputError('PDMS 安装目录中找不到 pdms.bat。')
+    if not str(install).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(install)):
+        raise InputError('PDMS 引擎路径必须使用不含宏特殊字符的英文路径。')
+    return install
+
+
+def validate_connection(settings):
+    install = validate_install(settings.get('install', ''))
     for key in ('project', 'user'):
         if not re.fullmatch(r'[A-Za-z0-9_-]+', settings.get(key, '')):
             raise InputError(f'PDMS {key} 格式无效。')
     if not re.fullmatch(r'/?[A-Za-z0-9_/-]+', settings.get('mdb', '')):
         raise InputError('PDMS MDB 格式无效。')
+    return install
+
+
+def validate_settings(settings):
+    install = validate_connection(settings)
     options = Path(settings.get('options') or install.parent/'Data12.1.SP4/pdmsui/DFLTS/std/basic.met')
     if not options.is_file():
         raise InputError('找不到 ISODRAFT 出图配置，请指定 options 文件。')
-    for path in (install, options):
-        if not str(path).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(path)):
-            raise InputError('PDMS 引擎路径必须使用不含宏特殊字符的英文路径。')
+    if not str(options).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(options)):
+        raise InputError('PDMS 引擎路径必须使用不含宏特殊字符的英文路径。')
     return install, options
 
 
@@ -114,22 +124,20 @@ def restore_idf(data, pipeline, settings, password, directory, progress=lambda *
                      'HYPERPLANT ON\n'
                      f'PROCESS TRANSFERFILE "{transfer.as_posix()}"\nFINISH\n', encoding='ascii')
     started = time.monotonic()
-    exit_code, _ = run_batch(install, 'IsoDraft', settings, password, macro, directory, progress)
-    text = (directory/'engine.log').read_text(encoding='utf-8')
-    for message_file in (directory/'messages.txt', scratch/'mess'):
-        if message_file.exists():
-            message = decode_text(message_file.read_bytes()).replace(password, '[REDACTED]')
-            text += '\n'+message
-            with (directory/'engine.log').open('a', encoding='utf-8') as stream:
-                stream.write('\n--- '+message_file.name+' ---\n'+message)
+    message_files = (directory/'messages.txt', scratch/'mess')
+    try:
+        exit_code, _ = run_batch(install, 'IsoDraft', settings, password, macro, directory, progress)
+    except InputError as error:
+        raise pdms_error(str(error), append_engine_messages(directory, password, *message_files)) from error
+    text = append_engine_messages(directory, password, *message_files)
     if exit_code or 'Plotted' not in text or pipeline not in text:
-        raise InputError(transfer_failure_message(data, text))
+        raise pdms_error(transfer_failure_message(data, text), text)
     warnings = native_diagnostics(text)
     normalize_pdf_pages(directory)
     if adaptation.get('localized_labels'):
         adaptation['localized_occurrences'] = restore_unicode(directory, adaptation['localized_labels'])
     sheets = pair_sheets(directory, pipeline)
     if not any(sheet.hits for sheet in sheets):
-        raise InputError('PDMS 未生成有效 HIT 定位记录；请使用启用 HYPERPLANT 的原生 IDF。')
+        raise pdms_error('PDMS 未生成有效 HIT 定位记录，请核对 HYPERPLANT 设置。', text)
     return sheets, {'seconds': round(time.monotonic()-started, 3), 'pages': len(sheets),
                     'engine': 'PDMS ISODRAFT', 'input_options': 'layout and bore units preserved; paired output enabled', 'warnings': warnings, **adaptation}

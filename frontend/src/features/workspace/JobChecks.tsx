@@ -46,6 +46,7 @@ export function JobChecks({job,project,open,disabled,onOpenChange,onWelds,onLog,
       <div className="job-check-details">
         {pendingNumber?<p>有 {pendingNumber} 个焊口待编号。点击「焊口编号」会复核跨线接口，然后按配置统一编号。</p>:null}
         {missing&&job.mode==='restore'?<p>有 {missing} 个焊口尚未定位，可在焊口表筛选“未定位／有歧义”并选择“定位”。</p>:null}
+        {missing&&job.mode==='paired'?<p>有 {missing} 个焊口尚未定位，可在焊口表的「标注检查」查看原因。</p>:null}
         {ends?.suppressed?<p>已处理 {ends.suppressed} 个相邻侧重复口。同一接口按已确认的归属编号一次。</p>:null}
         <PrefabricationSummary job={job} project={project}/>
         <PairedInputNotice job={job}/>

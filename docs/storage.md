@@ -19,7 +19,7 @@
 | 分段快照、材料库版本、失败元件信息 | `jobs` 内的 `segmentation` | 分段独立运行，失败保留旧焊口表；清单按范围汇总为单工作表 Excel |
 | 上传、校验和入库进度 | `entities`，kind=`import-progress` | 独立查询实际进度；重启后清理尚未发布的新管线，保留原有数据 |
 | 节点表格导入预览、目标版本及原始文件 | `entities`，kind=`workspace-table-import`；`data/workspace-table-imports/` | 预览固定匹配对象，确认时校验版本；全部校验通过后统一发布，未出现在表中的管线不改动 |
-| 当前导入清单和元件表覆盖范围 | `jobs` 中 `imported_rows`／`weld_table_authoritative`／`component_table_overrides` | 重新解析或出图继续以导入行清单为准，匹配对象不依赖可编辑编号；交付包保存管线自己的导入表副本 |
+| 当前导入清单和元件表覆盖范围 | `jobs` 中 `imported_rows`／`weld_table_authoritative`／`component_table_overrides` | 重新解析或出图继续以导入行清单为准，按对象身份匹配导入行 |
 | 管线、焊口清单、手改编号、预制／安装分类、人工定位、运行状态、单管线结果索引 | SQLite `jobs`，`task_id` 指向所属批次 | 每条管线独立版本和出图状态，图纸与焊口表共用同一管线版本 |
 | 材质库版本、导入版本、同步状态、迁移标记 | `entities`，kind=`meta` | 控制业务版本与后台任务状态 |
 | 本机 PDMS 路径、项目／MDB 登录参数、超时 | `data/settings.json` | 属于运行环境配置，迁移机器后通常需要调整 |

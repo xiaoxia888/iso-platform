@@ -6,8 +6,10 @@ from collections import Counter
 import re
 
 from app.domain.models import InputError
+from app.domain.file_names import numbered_page, pipeline_stem
 from app.parsers.idf import parse_idf
 from app.parsers.text import decode_text
+from app.rendering.native_pdf import pdf_page_count
 
 PAGE = re.compile(r'(?:[_ -]*(?:sht|sheet|page|plot|drawing)[_ -]*)(\d+)$', re.I)
 
@@ -38,8 +40,14 @@ def content_owner(source, plans):
     if source.relative.suffix.lower() != '.hit':
         return None
     text = decode_text(source.path.read_bytes())
-    branches = re.findall(r'\bBRANCH\s+(/[^\s\'\"]+)', text, re.I)
     references = set(re.findall(r'=([^\s]+)\s+\'', text))
+    if references:
+        owners = [plan for plan in plans if references <= plan['references']]
+        if len(owners) == 1:
+            # A branch label may still name the parent after exporting it as a separate IDF.
+            return owners[0]
+
+    branches = re.findall(r'\bBRANCH\s+(/[^\s\'\"]+)', text, re.I)
     scores = []
     for plan in plans:
         # Only explicit ownership, never miscellaneous drawing text or CONT.ON.
@@ -56,8 +64,9 @@ def content_owner(source, plans):
     return None
 
 
-def match_inputs(inputs, progress=None):
-    sources = sorted((f for f in inputs.files if f.relative.suffix.lower() == '.idf'),
+def match_inputs(inputs, progress=None, *, files=None):
+    files = inputs.files if files is None else files
+    sources = sorted((f for f in files if f.relative.suffix.lower() == '.idf'),
                      key=lambda f: str(f.relative).casefold())
     if not sources:
         raise InputError('没有找到有效的 IDF 文件；系统辅助文件不会作为 IDF 导入。')
@@ -83,7 +92,7 @@ def match_inputs(inputs, progress=None):
     unmatched, owners = [], {}
     if inputs.mode == 'paired':
         # HIT ownership is available to related PLT/PDF before filename fallback.
-        accessories = sorted((f for f in inputs.files if f.relative.suffix.lower() != '.idf'),
+        accessories = sorted((f for f in files if f.relative.suffix.lower() != '.idf'),
                              key=lambda f: (f.relative.suffix.lower() != '.hit', str(f.relative).casefold()))
         for source in accessories:
             try:
@@ -133,18 +142,25 @@ def match_inputs(inputs, progress=None):
 
 def paired_uploads(plan):
     source = plan['source']
+    aliases = {plan['pipeline'].casefold(), pipeline_stem(plan['pipeline']).casefold()}
+    input_aliases = aliases | {source.relative.stem.casefold()}
+    pdfs = [file for file in plan['files'] if file.relative.suffix.lower() == '.pdf']
+    combined = pdfs[0] if len(pdfs) == 1 and pdf_page_count(pdfs[0].path) > 1 else None
     pages = {}
     for file in plan['files']:
         suffix = file.relative.suffix.lower()
-        if suffix == '.idf':
+        if suffix == '.idf' or file is combined:
             continue
         match = PAGE.search(file.relative.stem)
-        page = int(match[1]) if match else 1
+        page = int(match[1]) if match else numbered_page(file.relative.stem, input_aliases)
+        if page is None:
+            page = 1
         if not 1 <= page <= 1000:
             raise InputError('图页页码必须在 1 至 1000 之间：' + str(file.relative))
         group = pages.setdefault(page, {})
         if suffix in group:
-            raise InputError(f'第 {page} 页有多份 {suffix.upper()}，无法唯一配对。')
+            raise InputError(f'第 {page} 页有多份 {suffix[1:].upper()}，无法唯一配对。'
+                             f'涉及文件为 {group[suffix].relative}、{file.relative}。')
         group[suffix] = file
     missing = []
     for page in range(1, max(pages, default=1) + 1):
@@ -158,10 +174,16 @@ def paired_uploads(plan):
     uploads = [(source.name, source.path)]
     provenance = [{'name': source.name, 'path': str(source.relative), 'sha256': source.sha256,
                    'page': None, 'matching': 'IDF'}]
+    if combined:
+        uploads.append((combined.name, combined.path))
+        provenance.append({'name': combined.name, 'path': str(combined.relative), 'sha256': combined.sha256,
+                           'page': None, 'matching': plan.get('matching', {}).get(str(combined.relative), '')})
     for page, group in sorted(pages.items()):
         stems = {f.relative.stem.casefold() for f in group.values()}
         # Keep native same-name pages as-is; normalize mismatching export prefixes.
-        stem = group['.plt'].relative.stem if len(stems) == 1 else f'drawing{page:03d}'
+        stem = group['.plt'].relative.stem
+        if len(stems) != 1 or (numbered_page(stem, input_aliases) is not None and numbered_page(stem, aliases) is None):
+            stem = f'drawing{page:03d}'
         for suffix, file in sorted(group.items()):
             name = stem + suffix
             uploads.append((name, file.path))

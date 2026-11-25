@@ -225,7 +225,8 @@ def locate_welds(model, sheets, welds, native_references=None, *, support_points
     reject_shared_points(welds)
     from app.services.native_reducer_ports import locate_reducer_ports
     locate_reducer_ports(model, sheets, welds, sheet_indexes)
-    from app.services.native_fitting_ports import locate_fitting_ports
+    from app.services.native_fitting_ports import locate_fitting_ports, locate_joined_fitting_ports
+    locate_joined_fitting_ports(model, sheets, welds, sheet_indexes, continuous_axis)
     paper_directions = locate_fitting_ports(model, sheets, welds, sheet_indexes, blocked=root_conflicts)
     reject_shared_points(welds)
     from app.services.native_axis_anchors import support_controls

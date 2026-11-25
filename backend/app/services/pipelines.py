@@ -12,7 +12,7 @@ def duplicates(store,project_id,name,zone_id):
     return [json.loads(r[0]) for r in rows]
 
 def inherit(new,old):
-    for key in ['welds','component_objects','component_selection','imported_rows','table_import_id','weld_table_authoritative','component_table_overrides','weld_numbering','numbering_start_weld_id']:
+    for key in ['welds','component_objects','component_selection','imported_rows','table_import_id','weld_table_authoritative','component_table_overrides','weld_numbering','numbering_start_weld_id','weld_location_recovery']:
         if key in old:new[key]=deepcopy(old[key])
     def idf_hashes(row):
         return sorted(item['sha256'] for item in row['inputs'] if Path(item['name']).suffix.lower()=='.idf')
@@ -54,12 +54,16 @@ def cleanup(path,root):
 
 
 def retire(store,ids):
+    from app.services.pdms_sync_state import cleanup_attempt_logs, detach_pipeline_attempts
+
     if not ids:return
     with store.lock:
         jobs=require_retirable(store,ids)
         with store.connection() as db:
             retire_records(store, db, jobs)
+            attempts = detach_pipeline_attempts(db, jobs)
         cleanup_retired(store, jobs)
+        cleanup_attempt_logs(store, attempts)
 
 
 def retire_records(store, database, jobs):

@@ -96,9 +96,9 @@ class TaskInputs:
                 output.write(chunk)
         self.files.append(SourceFile(relative, target, size, digest.hexdigest()))
 
-    def groups(self):
+    def groups(self, files=None):
         from app.services.input_matching import match_inputs
-        plans, rows, unmatched = match_inputs(self)
+        plans, rows, unmatched = match_inputs(self, files=files)
         failed = [row for row in rows if row['status'] == 'failed']
         if failed:
             raise InputError(f'{failed[0]["path"]}：{failed[0]["reason"]}')

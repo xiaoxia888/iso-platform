@@ -54,38 +54,72 @@ class DrawingTasks:
         key = uuid.uuid4().hex
         return key, TaskInputs(self.store.root, key, mode)
 
-    def create(self, mode, files, project_id=None, title='',zone_id=None):
+    def create(self, mode, files, project_id=None, title='',zone_id=None, *, source_origin=None, on_locating=None):
         key, inputs = self.inputs(mode)
         try:
             for name, data in files:inputs.add_bytes(name, data)
-            return self.create_staged(key, inputs, project_id, title,zone_id)
+            return self.create_staged(key, inputs, project_id, title,zone_id,source_origin=source_origin, on_locating=on_locating)
         except Exception:
             remove_owned_directory(inputs.directory.parent, self.store.root/'tasks')
             raise
 
-    def create_staged(self, key, inputs, project_id=None, title='',zone_id=None):
+    def create_staged(self, key, inputs, project_id=None, title='',zone_id=None, *, source_origin=None, on_locating=None):
         with self.store.lock:
-            return self._create_staged(key,inputs,project_id,title,zone_id)
+            return self._create_staged(key,inputs,project_id,title,zone_id,source_origin=source_origin, on_locating=on_locating)
 
-    def _create_staged(self, key, inputs, project_id=None, title='',zone_id=None):
+    def create_native(self, drawings, project_id, zone_id, *, title='', replaces=(), source_error='', on_locating=None):
+        key, inputs = self.inputs('paired')
+        plans = []
+        try:
+            for index, (files, origin) in enumerate(drawings, 1):
+                start = len(inputs.files)
+                for name, data in files:
+                    inputs.add_bytes(f'{index:04d}/{name}' if origin.get('branch') else name, data)
+                # PDMS supplied each set together. An external reference in a
+                # HIT file must never make it match a different branch's IDF.
+                plan, = inputs.groups(inputs.files[start:])
+                plans.append(dict(plan, source_origin=origin))
+            with self.store.lock:
+                return self._create_staged(key, inputs, project_id, title, zone_id, plans=plans, replaces=replaces,
+                                           source_error=source_error, on_locating=on_locating)
+        except Exception:
+            remove_owned_directory(inputs.directory.parent, self.store.root/'tasks')
+            raise
+
+    def _create_staged(self, key, inputs, project_id=None, title='',zone_id=None, *, source_origin=None, on_locating=None,
+                       plans=None, replaces=(), source_error=''):
         project = self.jobs.projects.get(project_id or 'default')
         if not project['enabled']:raise InputError('项目已停用。')
         from app.services.drawing_tree import DrawingTree
         hierarchy=DrawingTree(self.store,self.jobs.projects).binding(zone_id,project['id'])
         title = title.strip()
         if len(title)>100 or any(ord(char)<32 for char in title):raise InputError('任务名称最多 100 个单行字符。')
-        plans = inputs.groups()
+        plans = inputs.groups() if plans is None else plans
         from app.services.pipeline_imports import assemble_import, publish_import, stage_pipeline
+        from app.services.pipelines import require_retirable
         drafts, staged_ids = [], []
         try:
+            require_retirable(self.store, replaces)
             for plan in plans:
                 job_id = key if len(plans)==1 else uuid.uuid4().hex
                 staged_ids.append(job_id)
-                drafts.append(stage_pipeline(self.jobs, inputs, plan, project['id'], key, job_id, hierarchy))
-            created, neighbours = assemble_import(self.jobs, drafts)
+                draft = stage_pipeline(self.jobs, inputs, plan, project['id'], key, job_id, hierarchy)
+                origin = plan.get('source_origin', source_origin)
+                if origin:
+                    path = f'PDMS {origin["project"]} {origin["mdb"]} {origin["name"]}'
+                    if branch := origin.get('branch'):
+                        path += f' · {branch["name"]}'
+                    draft.job.update(source_origin=origin, source_path=path, source_warnings=origin['bundle']['warnings'])
+                drafts.append(draft)
+            if replaces:
+                drafts[0].replaces = tuple(dict.fromkeys((*drafts[0].replaces, *replaces)))
+            created, neighbours = assemble_import(self.jobs, drafts, on_locating=on_locating)
             task = {'id':key,'title':title,'created_at':timestamp(),'revision':1,'state':'idle',
                     'project_id':project['id'],'project_name':project['name'],'mode':inputs.mode,
                     'result':None,'artifacts':[],'error':''}
+            origin = plans[0].get('source_origin') or {}
+            if origin.get('branch_count'):
+                task.update(native_branch_count=origin['branch_count'], source_error=source_error)
             manifest = [{'path':str(source.relative),'size':source.size,'sha256':source.sha256} for source in inputs.files]
             (inputs.directory.parent/'inputs.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
             publish_import(self.store, task, created, neighbours, drafts)
@@ -121,6 +155,7 @@ class DrawingTasks:
         failed = [child for child in children if child['status']=='failed']
         if busy:status = task['state'] if task['state'] in TASK_BUSY else 'drawing'
         elif task['state']=='interrupted':status = 'interrupted'
+        elif done and task.get('native_branch_count', 0) > len(children):status = 'partial'
         elif len(done)==len(children) and children:status = 'review' if any(child['status']=='review' for child in children) else 'completed'
         elif done:status = 'partial'
         elif failed:status = 'failed'
@@ -131,7 +166,11 @@ class DrawingTasks:
         elif len(children)==1 and children[0].get('result') and children[0]['status'] in {'completed','review'}:
             result = dict(children[0]['result'],pipelines=1,total=1,failed=0)
             artifacts = children[0].get('artifacts',[])
+        if result and task.get('native_branch_count', 0) > len(children):
+            result = dict(result, incomplete=True)
         public = {key:task.get(key) for key in ('id','title','created_at','updated_at','revision','project_id','project_name','mode','deleted_at','error')}
+        if task.get('source_error'):
+            public['error'] = '\n'.join(filter(None, (public['error'], task['source_error'])))
         public.update(status=status, result=result, artifacts=artifacts, import_report=task.get('import_report'),
                       summary={'pipelines':len(children),'completed':len(done),'failed':len(failed),
                                'busy':sum(child['status'] in BUSY for child in children),
@@ -150,11 +189,18 @@ class DrawingTasks:
             raise ConflictError('出图任务正在运行，请等待完成。')
 
     def delete(self, key, revision):
+        from app.services.pdms_sync_state import cleanup_attempt_logs, detach_pipeline_attempts
+
         with self.store.lock:
             task = self.record(key)
             self.require_idle(task, revision)
-            task.update(deleted_at=timestamp(), revision=task['revision']+1)
-            self.save(task)
+            children = self.store.task_jobs(key, detail=False)
+            now = timestamp()
+            task.update(deleted_at=now, updated_at=now, revision=task['revision']+1)
+            with self.store.connection() as db:
+                self.store.write_entity(db, 'drawing-task', key, task)
+                attempts = detach_pipeline_attempts(db, children)
+            cleanup_attempt_logs(self.store, attempts)
         return self.present(task)
 
     def restore(self, key, revision):
@@ -235,5 +281,9 @@ class DrawingTasks:
         if not public['result'] or name not in public['artifacts']:
             raise InputError('任务结果已变化，请重新生成图纸后下载。')
         if task.get('result') and task.get('versions')==result_versions(self.store.task_jobs(key,detail=False)):
+            if name == 'delivery.zip':
+                from app.services.drawing_delivery import archive_path, delivery_jobs
+                return archive_path(self.store.root, task['artifact_dir'],
+                                    delivery_jobs(self.store.task_jobs(key, detail=False)), task['result'])
             return Path(task['artifact_dir'])/name
         return self.jobs.artifact(task['job_ids'][0],name)
