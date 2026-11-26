@@ -53,6 +53,15 @@ def weld_necks(plot):
             yield base, tip, axis
 
 
+def weld_neck_marks(plot, tip, direction, symbols):
+    for symbol in symbols:
+        point = symbol['point']
+        if ('butt-symbol' in symbol['kind'] and math.dist(point, tip) <= .85
+                and abs(cross(subtract(point, tip), direction)) <= .23
+                and outward_axis_evidence(plot, point, direction)):
+            yield point
+
+
 def weld_neck_points(plot, plates, necks, hits, symbols, direction):
     plate_faces_at_hit = [
         face for plate in plates
@@ -67,12 +76,7 @@ def weld_neck_points(plot, plates, necks, hits, symbols, direction):
             continue
         if not any(math.dist(base, face) <= .3 for face in plate_faces_at_hit):
             continue
-        for symbol in symbols:
-            point = symbol['point']
-            if ('butt-symbol' in symbol['kind'] and math.dist(point, tip) <= .85
-                    and abs(cross(subtract(point, tip), direction)) <= .23
-                    and outward_axis_evidence(plot, point, direction)):
-                yield point
+        yield from weld_neck_marks(plot, tip, direction, symbols)
 
 
 def terminal_socket_points(weld, part_rows, opposite, hits, symbols, page, direction):

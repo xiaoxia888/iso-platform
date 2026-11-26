@@ -5,7 +5,7 @@ import uuid
 
 import pymupdf
 
-from app.rendering.export import write_weld_table
+from app.rendering.export import write_weld_csv
 from app.services.storage import timestamp
 from app.services.annotations.catalog import project_objects,combine_summaries
 from app.services.annotations.query import write_issue_rows
@@ -25,7 +25,8 @@ def export_task(root, task, jobs, *, category='tasks'):
                'pipelines': [{'job_id':job['id'],'pipeline':job['name'],'source':job.get('source_path',''),
                               'status':job['status'],'error':job.get('error',''),'result':job.get('result')}
                              for job in jobs]}
-    write_weld_table(output/'welds.csv', [row for job in jobs for row in job['welds']])
+    with (output/'welds.csv').open('w', encoding='utf-8-sig', newline='') as stream:
+        summary['welds'] = write_weld_csv(stream, jobs)
     projections=[project_objects(job) for job in jobs]
     annotation=combine_summaries(summary for _,summary in projections)
     with (output/'annotation-issues.csv').open('w',encoding='utf-8-sig',newline='') as stream:

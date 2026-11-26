@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from app.domain.models import Hit
+from app.domain.models import Component, Hit
 from app.parsers.idf import parse_idf
 from app.services.bundles import pair_sheets
 from app.services.components.build import build_objects
@@ -13,8 +13,38 @@ from app.services.components.joints import pressure, bolt_members
 from app.services.components.locating import locate_objects
 from app.services.jobs import Jobs
 from tests.fixtures import text
+from tests.test_native_joint_ports import filled_dot, model_for, sheet_for
 
 FIXTURE=Path(__file__).parent/'data/pdms_export/150-A-57'
+
+
+class LocalFlangeLocatingTests(TestCase):
+    def test_gasket_without_its_own_hit_uses_an_identified_weld_neck_flange(self):
+        pipe_end, face, nozzle = (0, 0, 76), (0, 0, 0), (0, 0, -1.5)
+        flange = Component('flange', 105, 'flange', 1, 'F', 'FLWN', 1,
+                           [pipe_end, face], 100, [(pipe_end, face)])
+        gasket = Component('gasket', 110, 'gasket', 2, 'G', 'NONE', 2, [face, nozzle], 100,
+                           attributes={'equipment_connection': 'NOZZLE'})
+        model = model_for(flange, gasket)
+        plate = [(38, 50), (38, 49.2), (42, 49.2), (42, 50), (38, 50)]
+        neck = [(38.6, 50), (39.5, 53), (40.5, 53), (41.4, 50)]
+        scenarios = [
+            ('complete', neck, filled_dot(40, 53), (40, 51), 'located'),
+            ('plate alone', None, filled_dot(40, 53), (40, 51), 'unresolved'),
+            ('missing weld mark', neck, [], (40, 51), 'unresolved'),
+            ('unrelated hit', neck, filled_dot(40, 53), (41.2, 51), 'unresolved'),
+        ]
+        for name, outline, glyph, hit, expected in scenarios:
+            with self.subTest(case=name):
+                paths = [plate, *([outline] if outline else []), *glyph, [(40, 53), (40, 65)]]
+                sheet = sheet_for(paths, 'F', hit)
+                row, = build_objects(model, active_types=['flange'])
+                locate_objects(model, [sheet], [row])
+                self.assertEqual(row['location_status'], expected)
+                if row['location']:
+                    self.assertEqual(row['target_reference'], 'G')
+                    self.assertEqual(row['location']['references'], ['F'])
+                    self.assertEqual((row['location']['x_mm'], row['location']['y_mm']), (40, 49.2))
 
 
 class NativeFlangeLocatingTests(TestCase):

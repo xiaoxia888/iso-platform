@@ -214,7 +214,7 @@ def create_app(data_root=None, start_worker=True, frontend_root=None, *, initial
     @app.get('/api/jobs/{job_id}/welds.xlsx')
     def weld_excel(job_id: str, request: Request):
         job = request.app.state.jobs.store.get(job_id)
-        return Response(weld_workbook(job['welds']), media_type=XLSX_MEDIA_TYPE,
+        return Response(weld_workbook([job]), media_type=XLSX_MEDIA_TYPE,
                         headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
 
     @app.get('/api/jobs/{job_id}/working-idf')

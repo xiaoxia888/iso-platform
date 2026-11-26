@@ -12,7 +12,7 @@ from app.rendering.layout import place_labels
 from app.rendering.fonts import LABEL_SIZE_MM, label_font, label_metrics
 from app.rendering.native_pdf import draw_pdf_base, svg_pdf_base
 from app.rendering.plt_pdf import draw_plt_base
-from app.domain.weld_table import FIELDS, is_cross_line_supplement, table_cells
+from app.domain.weld_table import FIELDS, counted_welds, is_cross_line_supplement, table_cells
 from app.domain.location_state import effective_location_status,location_notes
 from app.rendering.label_geometry import diamond
 from app.rendering.workbook import table_workbook
@@ -21,24 +21,56 @@ from app.services.components.tables import export_tables
 PT = 72/25.4
 
 
+def weld_export_rows(jobs):
+    """Keep material references on each row and write one quantity per physical piece."""
+    rows, quantities = [], {}
+    for job_id, weld in counted_welds(jobs):
+        cells = table_cells(weld)
+        imported = weld.get('imported_cells') or {}
+        for index, side in enumerate(weld.get('sides', ())[:2], 1):
+            if side.get('job_id') and side.get('pipeline'):
+                continue
+            physical = side.get('physical_key')
+            if not physical and side.get('unit') == '个':
+                physical = side.get('component_id')
+            column = f'数量{index}'
+            if not physical or cells[column] == '':
+                continue
+            key = job_id, physical
+            from_import = imported.get(column, '') != ''
+            previous = quantities.get(key)
+            if previous is None or (from_import and not previous[2]):
+                if previous is not None:
+                    previous_cells, previous_column, _ = previous
+                    previous_cells[previous_column] = ''
+                quantities[key] = cells, column, from_import
+            else:
+                cells[column] = ''
+        rows.append((weld, cells))
+    return rows
+
+
+def write_weld_csv(stream, jobs):
+    rows = weld_export_rows(jobs)
+    writer = csv.writer(stream)
+    writer.writerow(FIELDS)
+    writer.writerows([cells[name] for name in FIELDS] for _, cells in rows)
+    return len(rows)
+
+
 def write_weld_table(path: Path, welds):
     with path.open('w', encoding='utf-8-sig', newline='') as stream:
-        writer = csv.writer(stream)
-        writer.writerow(FIELDS)
-        for row in welds:
-            cells = table_cells(row)
-            writer.writerow([cells[name] for name in FIELDS])
+        write_weld_csv(stream, [{'id': '', 'welds': welds}])
 
 
-def weld_workbook(welds):
+def weld_workbook(jobs):
     headers = [*FIELDS[:3], '接口类型', '相邻管线号', *FIELDS[3:]]
     widths = {'管线号': 35, '相邻管线号': 35, '描述1': 54, '描述2': 54}
     widths.update(dict.fromkeys(('元件1坐标', '元件2坐标', '焊点位置'), 30))
     supplement_label = '跨线补焊'
 
     def values():
-        for weld in welds:
-            cells = table_cells(weld)
+        for weld, cells in weld_export_rows(jobs):
             cells.update({'接口类型': supplement_label if is_cross_line_supplement(weld) else '',
                           '相邻管线号': weld.get('other_pipeline') or ''})
             yield [cells[name] for name in headers]

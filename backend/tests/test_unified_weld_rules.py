@@ -138,6 +138,27 @@ class UnifiedWeldRulesTests(unittest.TestCase):
 
 
 class WeldEndTests(unittest.TestCase):
+    def test_two_ports_cannot_claim_one_opposing_endpoint(self):
+        for mode in ('platform', 'deal-end'):
+            with self.subTest(mode=mode):
+                a = endpoint('A', mode, other='B')
+                b = endpoint('B', mode, kind='pipe')
+                source = a[1].components[0]
+                second = deepcopy(source)
+                second.id += '-second'
+                second.line += 1
+                second.ports = [(x, y + .6, z) for x, y, z in source.ports]
+                second.segments = [((ax, ay + .6, az), (bx, by + .6, bz))
+                                   for (ax, ay, az), (bx, by, bz) in source.segments]
+                a[1].components.append(second)
+                a[1].boundaries.append({'component_id': second.id, 'xyz_mm': list(second.ports[0]), 'other_pipeline': 'B'})
+
+                plans = build_end_plans([a, b])
+                self.assertEqual(plans, build_end_plans([b, a]))
+                self.assertFalse(any(plan['additions'] or plan['suppressed_ports'] for plan in plans.values()))
+                self.assertEqual(len(plans['A']['issues']), 2)
+                self.assertTrue(all('同一个端口' in issue['reason'] for issue in plans['A']['issues']))
+
     def test_named_mismatched_end_uses_local_flange_weld_and_reports_a_note(self):
         for mode in ('platform', 'deal-end', 'idf-auto'):
             with self.subTest(mode=mode):

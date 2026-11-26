@@ -242,10 +242,10 @@ class ExplicitNumberingTests(unittest.TestCase):
         b=b.replace(geometry(120).encode(),geometry(120,(300,100,0),(300,100,0)).encode())
         first=self.jobs.create('restore',[('A.idf',a)]);second=self.jobs.create('restore',[('B.idf',b)])
         ids=[first['id'],second['id']]
-        def check_stages(entries, *, known_contexts):
+        def check_stages(entries, **context):
             for _, _, rows in entries:
                 self.assertTrue(all(not row['number'] for row in rows))
-            return build_end_plans(entries, known_contexts=known_contexts)
+            return build_end_plans(entries, **context)
 
         progress=[]
         with patch('app.services.weld_numbering.build_end_plans',side_effect=check_stages):

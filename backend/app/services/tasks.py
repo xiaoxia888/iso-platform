@@ -4,6 +4,7 @@ from pathlib import Path
 import uuid
 
 from app.domain.models import ConflictError, InputError
+from app.domain.weld_table import confirmed_interface, counted_welds
 from app.services.jobs import BUSY
 from app.services.paging import entity_page
 from app.services.pipelines import WHOLE_PIPELINE_TASK
@@ -169,7 +170,7 @@ class DrawingTasks:
         public.update(status=status, result=result, artifacts=artifacts, import_report=task.get('import_report'),
                       summary={'pipelines':len(children),'completed':len(done),'failed':len(failed),
                                'busy':sum(child['status'] in BUSY for child in children),
-                               'welds':sum(child['summary']['welds'] for child in children),
+                               'welds':self.count_welds(task['id'], children),
                                'pages':sum(child['summary']['pages'] for child in children)},
                       progress=task.get('progress'))
         public['summary']['annotation']=combine_summaries(annotations.values())
@@ -177,6 +178,18 @@ class DrawingTasks:
             public['pipelines'] = [dict({key:child.get(key) for key in ('id','name','source_path','status','revision','summary','error','updated_at')},annotation_summary=annotations.get(child['id'],{}))
                                    for child in children]
         return public
+
+    def count_welds(self, task_id, children):
+        interfaces = set()
+        for child in children:
+            for record in child.get('end_weld_plan', ()):
+                key = confirmed_interface(child['id'], record)
+                if key is None:
+                    continue
+                if key in interfaces:
+                    return len(counted_welds(self.store.task_jobs(task_id)))
+                interfaces.add(key)
+        return sum(child['summary']['welds'] for child in children)
 
     def require_idle(self, task, revision):
         if task['revision']!=revision:raise ConflictError('出图任务已变化，请刷新后再操作。')

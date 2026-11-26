@@ -53,7 +53,7 @@ from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
-ANALYSIS_VERSION = 'idf-connection-v14'
+ANALYSIS_VERSION = 'idf-connection-v15'
 
 
 def event(job, text):

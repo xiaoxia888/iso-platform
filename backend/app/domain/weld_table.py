@@ -2,6 +2,8 @@
 import math
 import re
 
+from app.domain.geometry import point_key
+
 FIELDS = ['管线号', '页码', '焊点编号', '公称直径', '焊点外径', '英制', '壁厚系列1', '壁厚系列2',
           '材质1', '材质2', '焊点类型', '焊接类型', '管路等级', '焊接材料1', '焊接材料2', '描述1', '描述2',
           '数量1', '数量2', '单位1', '单位2', '元件1坐标', '元件2坐标', '焊点位置']
@@ -27,6 +29,40 @@ def point_type(classification):
 
 def is_cross_line_supplement(row):
     return row.get('source') == 'boundary' and not (row.get('boundary_evidence') or {}).get('reused')
+
+
+def confirmed_interface(job_id, record, *, weld_point=None):
+    if record.get('status') != 'confirmed':
+        return None
+    port = record.get('port') or {}
+    peer = record.get('peer') or {}
+    local_part = record.get('component_id') or port.get('component_id')
+    local_point = port.get('xyz_mm') or record.get('xyz_mm') or weld_point
+    if not (job_id and local_part and local_point and peer.get('job_id') and peer.get('component_id') and peer.get('xyz_mm')):
+        return None
+    local = (job_id, local_part, point_key(local_point))
+    remote = (peer['job_id'], peer['component_id'], point_key(peer['xyz_mm']))
+    return tuple(sorted((local, remote)))
+
+
+def counted_welds(jobs):
+    """Keep the source rows intact and choose one report row per confirmed joint."""
+    rows, representatives = [], {}
+    for job in jobs:
+        job_id = job['id']
+        for weld in job['welds']:
+            evidence = weld.get('boundary_evidence') or {}
+            key = confirmed_interface(job_id, evidence, weld_point=weld['xyz_mm'])
+            if key is not None:
+                priority = (weld.get('number_source') not in {'manual', 'imported'},
+                            weld.get('source') != 'explicit' and not evidence.get('reused'),
+                            weld['pipeline'].casefold(), job_id, weld['weld_id'])
+                index = len(rows)
+                if key not in representatives or priority < representatives[key][0]:
+                    representatives[key] = priority, index
+            rows.append((job_id, weld, key))
+    return [(job_id, weld) for index, (job_id, weld, key) in enumerate(rows)
+            if key is None or representatives[key][1] == index]
 
 
 def local_weld_materials(row):

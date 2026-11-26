@@ -91,9 +91,9 @@ def calculate_numbered_jobs(service, job_ids, progress=None):
         except Exception as error:
             reject(key, error)
 
-    contexts = {(project, row['zone_id'], named(row['name'])) for project in projects
-                for row in pipeline_references(service.store, project)}
-    plans = build_end_plans(entries, known_contexts=contexts)
+    references = [(project, row) for project in projects for row in pipeline_references(service.store, project)]
+    contexts = {(project, row['zone_id'], named(row['name'])) for project, row in references}
+    plans = build_end_plans(entries, known_contexts=contexts, active_job_ids={row['id'] for _, row in references})
     selected = set(plans)
     neighbours = defaultdict(set)
     for key, plan in plans.items():

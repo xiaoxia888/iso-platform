@@ -2,12 +2,14 @@ import csv
 import io
 import tempfile
 import zipfile
+from collections import Counter
 from pathlib import Path
 from unittest import TestCase
 from xml.etree import ElementTree as ET
 from fastapi.testclient import TestClient
 from app.main import create_app
 from app.services.projects import ProjectInput
+from app.services.task_exports import export_task
 from app.services.workspace_scope import Scope, selected_ids
 from app.services.segmentation import segment_job
 from app.domain.models import InputError
@@ -102,6 +104,90 @@ class WorkspaceScopeTests(TestCase):
         self.assertEqual(styles.find('s:fills/s:fill/s:patternFill/s:fgColor', ns).get('rgb'), 'FFEAF3FF')
         self.assertEqual(sheet.find('s:autoFilter', ns).get('ref'), f'A1:Z{len(rows)}')
         self.assertEqual(self.client.get(f'/api/jobs/{a["id"]}/welds.xlsx').status_code, 200)
+
+    def test_shared_explicit_interface_is_counted_once_with_both_numbered_sources(self):
+        from app.services.profiles import DrawingProfileInput
+
+        profile = self.service.profiles.get('default')
+        profile['rules']['end_weld_mode'] = 'idf-auto'
+        self.service.profiles.save(DrawingProfileInput(**{key: profile[key] for key in DrawingProfileInput.model_fields}),
+                                   'default')
+        source_a, source_b = connected_idfs()
+        marker = geometry(120, skey='BW').encode() + b'\n'
+        source_a = source_a.replace(text(-30, 'B').encode(), marker + text(-30, 'B').encode())
+        material_line = text(-20, 'P-CS').encode()
+        source_b = source_b.replace(material_line, marker + text(-30, 'A').encode() + b'\n' + material_line)
+        task = self.tasks.create('restore', [('A.idf', source_a), ('B.idf', source_b)], zone_id=self.z1['id'])
+        job_ids = [row['id'] for row in task['pipelines']]
+        scope = Scope(project_id='default', kind='pipelines', job_ids=job_ids).model_dump()
+        stored = [self.service.store.get(key) for key in job_ids]
+        before = [next(row for row in job['welds'] if row['xyz_mm'] == [0, 0, 0]) for job in stored]
+        expected_count = sum(len(job['welds']) for job in stored) - 1
+        self.assertEqual(task['summary']['welds'], expected_count)
+        for index, (job, weld) in enumerate(zip(stored, before), 1):
+            self.service.edit_weld(job['id'], weld['weld_id'], {'number': f'HAND-{index}'}, job['revision'])
+        self.service.number_welds_batch(job_ids)
+        stored = [self.service.store.get(key) for key in job_ids]
+        self.assertEqual([next(row['number'] for row in job['welds'] if row['xyz_mm'] == [0, 0, 0]) for job in stored],
+                         ['HAND-1', 'HAND-2'])
+        self.assertEqual(self.tasks.get(task['id'])['summary']['welds'], expected_count)
+        response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds'})
+        self.assertEqual(response.status_code, 200)
+        csv_bytes = response.content
+        rows = list(csv.DictReader(io.StringIO(csv_bytes.decode('utf-8-sig'))))
+        shared, = [row for row in rows if row['焊点位置'] == '0.00,0.00,0.00']
+        self.assertEqual((shared['管线号'], shared['焊点编号']), ('A', 'HAND-1'))
+        self.assertEqual(len(rows), expected_count)
+        response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds-xlsx'})
+        self.assertEqual(response.status_code, 200)
+        with zipfile.ZipFile(io.BytesIO(response.content)) as workbook:
+            sheet = ET.fromstring(workbook.read('xl/worksheets/sheet1.xml'))
+        table = [[''.join(cell.itertext()) for cell in row] for row in sheet.findall('{*}sheetData/{*}row')]
+        fields, *data = table
+        self.assertEqual(len(data), expected_count)
+        self.assertEqual([row[fields.index('焊点编号')] for row in data if row[-1] == '0.00,0.00,0.00'], ['HAND-1'])
+        for field in ('数量1', '数量2'):
+            self.assertEqual([row[fields.index(field)] for row in data], [row[field] for row in rows])
+        aggregate = export_task(self.service.store.root, self.tasks.record(task['id']), stored)
+        self.assertEqual((Path(aggregate['artifact_dir']) / 'welds.csv').read_bytes(), csv_bytes)
+
+    def test_exported_material_quantities_count_the_same_physical_part_once(self):
+        source_a, source_b = connected_idfs()
+        a = self.pipe('A', data=source_a)
+        b = self.pipe('B', data=source_b)
+        self.service.number_welds_batch([a['id'], b['id']])
+        a = self.service.store.get(a['id'])
+        sides = [side for row in a['welds'] for side in row['sides']]
+        unique = {side['physical_key']: side for side in sides}
+        self.assertGreater(len(sides), len(unique))
+        self.assertGreater(len(unique), len({side['code'] for side in unique.values()}))
+        expected = Counter()
+        for side in unique.values():
+            expected[side['unit']] += side['quantity']
+        response = self.client.get(f'/api/jobs/{a["id"]}/welds.csv')
+        rows = list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
+        counted = Counter()
+        for row in rows:
+            for side in (1, 2):
+                quantity = row[f'数量{side}']
+                if quantity:
+                    counted[row[f'单位{side}']] += float(quantity)
+        self.assertEqual(counted, expected)
+        self.assertEqual(len(rows), len(a['welds']))
+        self.assertEqual(self.service.store.get(a['id'])['welds'], a['welds'])
+
+    def test_later_import_cannot_reuse_an_already_paired_port(self):
+        source_a, source_b = connected_idfs()
+        a = self.pipe('A', data=source_a)
+        b = self.pipe('B', data=source_b)
+        task = self.tasks.create('restore', [('C.idf', source_a.replace(text(-6, 'A').encode(), text(-6, 'C').encode()))],
+                                 zone_id=self.z1['id'])
+        c = self.service.store.get(task['pipelines'][0]['id'])
+        a, b = (self.service.store.get(job['id']) for job in (a, b))
+        self.assertEqual(a['end_weld_plan'][0]['peer']['job_id'], b['id'])
+        self.assertEqual([port['peer_job_id'] for port in b['suppressed_end_ports']], [a['id']])
+        self.assertFalse(c['end_weld_plan'])
+        self.assertIn('已与另一处接口确认连接', c['end_weld_report']['issues'][0]['reason'])
 
     def test_unknown_material_does_not_block_drawing_and_segmentation_records_component_errors(self):
         unknown=idf(length=25000).replace(b'TEST',b'UNKNOWN').replace(b'CS',b'ZZ')

@@ -100,7 +100,7 @@ def related_entries(service, drafts, retired):
         names = known | {local[2] for local in scoped if name in requested[local] or local[2] in actual}
         if names:
             related.append(((job, model, job['welds']), names))
-    return related, contexts
+    return related, contexts, {row['id'] for row in candidates}
 
 
 def assemble_import(service, drafts, *, on_error=None, on_progress=None, on_locating=None):
@@ -112,9 +112,10 @@ def assemble_import(service, drafts, *, on_error=None, on_progress=None, on_loca
     while pending:
         new_ids = {draft.job['id'] for draft in pending}
         retired = {key for draft in pending for key in draft.replaces}
-        neighbours, contexts = related_entries(service, pending, retired | new_ids)
+        neighbours, contexts, active_job_ids = related_entries(service, pending, retired | new_ids)
         entries = [(d.job, d.model, d.job['welds']) for d in pending]
-        plans = build_end_plans([*entries, *(entry for entry, _ in neighbours)], subjects=new_ids, known_contexts=contexts)
+        plans = build_end_plans([*entries, *(entry for entry, _ in neighbours)], subjects=new_ids,
+                                known_contexts=contexts, active_job_ids=active_job_ids)
         new_jobs, changed, failures = [], [], {}
         for draft in pending:
             job = deepcopy(draft.job)
@@ -178,10 +179,10 @@ def recheck_pipeline_interfaces(service, job_id, revision):
             model = service.load_model(original)
         except OSError as error:
             raise InputError('当前管线的 IDF 源文件无法读取，请补导该管线。') from error
-        related, contexts = related_entries(service, [ImportDraft(original, model)], {job_id})
+        related, contexts, active_job_ids = related_entries(service, [ImportDraft(original, model)], {job_id})
         neighbours = [entry for entry, _ in related]
         entries = [(original, model, original['welds']), *neighbours]
-        plans = build_end_plans(entries, subjects={job_id}, known_contexts=contexts)
+        plans = build_end_plans(entries, subjects={job_id}, known_contexts=contexts, active_job_ids=active_job_ids)
         local_name = named(model.name)
         available_names = {named(peer.name) for _, peer, _ in neighbours}
         declared_names = targets(model)

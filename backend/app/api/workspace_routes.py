@@ -1,4 +1,3 @@
-import csv
 import io
 import json
 import math
@@ -10,8 +9,7 @@ from fastapi.responses import Response, FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.domain.models import InputError
-from app.domain.weld_table import FIELDS, table_cells
-from app.rendering.export import weld_workbook
+from app.rendering.export import weld_workbook, write_weld_csv
 from app.rendering.workbook import XLSX_MEDIA_TYPE
 from app.services.jobs import require_idle
 from app.services.workspace_scope import Scope, selected_ids, scope_page, project_health
@@ -166,7 +164,7 @@ def export(payload:Export,request:Request):
             return Response(workbook_bytes(material_rows(jobs)),media_type=XLSX_MEDIA_TYPE,
                             headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote('材质错误清单.xlsx')})
         if payload.kind=='welds-xlsx':
-            return Response(weld_workbook(row for job in jobs for row in job['welds']), media_type=XLSX_MEDIA_TYPE,
+            return Response(weld_workbook(jobs), media_type=XLSX_MEDIA_TYPE,
                             headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
         if payload.kind=='drawings':
             key=uuid.uuid4().hex
@@ -176,11 +174,7 @@ def export(payload:Export,request:Request):
             return FileResponse(result['artifact_dir']+'/delivery.zip',filename='所选图纸.zip')
         output=io.StringIO(newline='')
         if payload.kind=='welds':
-            writer=csv.writer(output);writer.writerow(FIELDS)
-            for job in jobs:
-                for row in job['welds']:
-                    cells=table_cells(row)
-                    writer.writerow([cells[field] for field in FIELDS])
+            write_weld_csv(output, jobs)
         else:
             write_table(output,payload.kind,[r for j in jobs for r in j.get('component_objects',[]) if r['object_type']==payload.kind and r.get('enabled')],round_trip=True)
         filename={'welds':'焊口表','valve':'阀门表','flange':'法兰表','support':'支架表'}[payload.kind]+'.csv'
