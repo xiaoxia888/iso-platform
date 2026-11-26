@@ -31,8 +31,7 @@ def project_attempts(database, project_id):
 def native_jobs(database, project_id, *, ref=None, zone_id=None):
     # Read only synchronization fields; thousands of weld tables stay in SQLite.
     query = """SELECT j.id, json_extract(j.payload,'$.source_origin') AS origin,
-                      json_extract(j.payload,'$.mode') AS mode, task.id AS task_id,
-                      json_extract(task.payload,'$.deleted_at') AS deleted_at
+                      json_extract(j.payload,'$.mode') AS mode
                FROM jobs j LEFT JOIN entities task
                  ON task.kind='drawing-task' AND task.id=json_extract(j.payload,'$.task_id')
                WHERE json_extract(j.payload,'$.project_id')=?
@@ -129,22 +128,15 @@ class PdmsSyncState:
     def matches_origin(self, origin):
         return (origin.get('project', '').casefold(), origin.get('mdb', '').casefold()) == self.source
 
-    def replaced_jobs(self, ref, zone_id, drawings, branch_errors):
+    def replaced_jobs(self, ref, zone_id):
         with self.store.connection() as db:
             rows = native_jobs(db, self.project['id'], ref=ref, zone_id=zone_id)
-        previous = [(item, json.loads(item['origin'])) for item in rows]
-        previous = [(item, origin) for item, origin in previous if self.matches_origin(origin)]
-        if branch_errors:
-            succeeded = {origin['branch']['ref'] for _, origin in drawings}
-            if any(not item['deleted_at'] and has_native_bundle(item, origin)
-                   and (origin.get('branch') or {}).get('ref') not in succeeded for item, origin in previous):
-                raise InputError(f'本次支路出图不完整，已保留上次同步的数据。\n\n{branch_errors}')
-        return tuple(item['id'] for item, _ in previous)
+        return tuple(item['id'] for item in rows if self.matches_origin(json.loads(item['origin'])))
 
     def available(self):
         with self.store.connection() as db:
             rows = native_jobs(db, self.project['id'])
-        result, task_ids = {}, {}
+        result = {}
         for item in rows:
             origin = json.loads(item['origin'])
             if not self.matches_origin(origin):
@@ -152,17 +144,16 @@ class PdmsSyncState:
             ref = origin.get('ref')
             if not ref:
                 continue
+            if origin.get('branch'):
+                # Preserve the attempt and its log without counting old branch
+                # exports as a completed whole-pipeline synchronization.
+                result.setdefault(ref, dict(available=False, pages=0))
+                continue
             complete = has_native_bundle(item, origin)
             pages = origin.get('bundle', {}).get('pages', 0)
-            if ref not in result:
-                task_ids[ref] = item['task_id']
+            current = result.get(ref, {})
+            if 'job_id' not in current or (complete and not current['available']):
                 result[ref] = dict(job_id=item['id'], last_synced_at=origin.get('exported_at'), available=complete, pages=pages)
-                if origin.get('branch'):
-                    result[ref].update(branches=int(complete), branch_count=origin['branch_count'])
-            elif origin.get('branch') and task_ids[ref] == item['task_id'] and 'branches' in result[ref] and complete:
-                result[ref]['branches'] += 1
-                result[ref]['pages'] += pages
-                result[ref]['available'] = True
         return result
 
     def current_records(self, available, attempts=None):
@@ -222,10 +213,13 @@ class PdmsSyncState:
             status = row.get('status')
             if status not in {'syncing', 'failed'}:
                 if current.get('available'):
-                    status = 'partial' if current.get('branches', 0) < current.get('branch_count', 0) else 'synced'
+                    status = 'synced'
                 else:
                     status = 'incomplete' if current else 'pending'
-            result[ref] = dict(status=status, phase=row.get('phase', ''), error=row.get('error', ''), batch_id=row.get('batch_id'),
+            error = row.get('error', '')
+            if status == 'incomplete' and 'job_id' not in current and not error:
+                error = '以前仅保存了支路图，请重新同步整条管线。'
+            result[ref] = dict(status=status, phase=row.get('phase', ''), error=error, batch_id=row.get('batch_id'),
                 attempted_at=row.get('attempted_at'), finished_at=row.get('finished_at'),
                 log_available=bool(row) and self.log_path(ref).is_file(), **current)
         return result

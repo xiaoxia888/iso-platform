@@ -25,7 +25,30 @@ def point_type(classification):
     return {'shop': 'S', 'field': 'F'}.get(classification, '')
 
 
+def is_cross_line_supplement(row):
+    return row.get('source') == 'boundary' and not (row.get('boundary_evidence') or {}).get('reused')
+
+
+def local_weld_materials(row):
+    """Read old generated rows using local IDF sides, even before a reparse."""
+    sides = row.get('sides', [])
+    copied = [index for index, side in enumerate(sides, 1) if side.get('job_id') and side.get('pipeline')]
+    if not copied:
+        return row
+    local = [side for index, side in enumerate(sides, 1) if index not in copied]
+    details = dict(row.get('details', {}))
+    imported = row.get('imported_cells') or {}
+    for index in copied:
+        for label in ('壁厚系列', '材质', '焊接材料', '描述', '数量', '单位', '元件'):
+            field = f'元件{index}坐标' if label == '元件' else f'{label}{index}'
+            if imported.get(field, '') == '':
+                details.pop(field, None)
+    details['管路等级'] = imported.get('管路等级') or '+'.join(dict.fromkeys(s['spec'] for s in local if s.get('spec')))
+    return dict(row, sides=local, details=details)
+
+
 def table_cells(row):
+    row = local_weld_materials(row)
     result = {name: row.get('details', {}).get(name, '') for name in FIELDS}
     for name in ('元件1坐标', '元件2坐标'):
         result[name] = coordinate_text(result[name])

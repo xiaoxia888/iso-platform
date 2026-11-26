@@ -22,11 +22,11 @@ from app.services.components.build import build_objects
 from app.services.components.locating import locate_objects
 from app.services.components.tables import COLUMNS
 from app.services.components.state import selection,job_unit
-from app.domain.weld_table import FIELDS, table_cells
+from app.domain.weld_table import FIELDS, is_cross_line_supplement, local_weld_materials, table_cells
 from app.engines.catalogue import export_catalogue
 from app.engines.pdms import restore_idf
 from app.engines.pipe_cuts import native_cuts_match, pipe_cut_rows
-from app.engines.weld_locators import has_return_locators
+from app.engines.weld_locators import needs_locator_update
 from app.parsers.idf import parse_idf
 from app.rendering.export import render_drawings
 from app.services.bundles import pair_sheets
@@ -53,7 +53,7 @@ from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
-ANALYSIS_VERSION = 'idf-connection-v11'
+ANALYSIS_VERSION = 'idf-connection-v14'
 
 
 def event(job, text):
@@ -113,9 +113,11 @@ def public_job(job, detail=True):
     if detail:
         annotations = {row['object_id']: row for row in objects if row['object_type'] == 'weld'}
         result['welds'] = []
-        for row in job.get('welds', []):
+        for source in job.get('welds', []):
+            row = local_weld_materials(source)
             annotation = annotations[row['weld_id']]
             result['welds'].append(dict(row, location_status=annotation['location_status'],
+                                        cross_line_supplement=is_cross_line_supplement(row),
                                         review_notes=annotation['notes'], cells=table_cells(row), annotation=annotation))
         result['events'] = [dict(entry, message=display_event(entry['message'])) for entry in job.get('events', [])]
     if not detail:
@@ -590,8 +592,8 @@ class Jobs:
                 or (any(row.get('enabled') for row in job.get('component_objects', []))
                     and audit.get('component_locator_protocol') != 'component-context-v1')):
             return True
-        return (audit.get('weld_locator_protocol') == 'port-context-v2'
-                and has_return_locators(self.load_model(job), job['welds']))
+        return (audit.get('weld_locator_protocol') in {'port-context-v2', 'port-context-v3'}
+                and needs_locator_update(self.load_model(job), job['welds'], audit))
 
     def parse_current(self, job):
         project = self.projects.get(job['project_id'], include_deleted=True)

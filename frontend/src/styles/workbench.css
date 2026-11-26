@@ -40,12 +40,13 @@
 .weld-table-scroll th { height:34px; font-size:12px; }
 .weld-table-scroll td { height:32px; font-size:12px; padding-top:1px; padding-bottom:1px; }
 .weld-number small { display:inline; margin-left:8px; font-size:10px; color:var(--muted-foreground); }
-.weld-rows-scroll tr[data-cross-line="true"] { background:#eaf3ff; }
-.weld-rows-scroll tr[data-cross-line="true"]:hover { background:#dcecff; }
-.dark .weld-rows-scroll tr[data-cross-line="true"] { background:color-mix(in srgb, #3b82f6 24%, var(--background)); }
-.dark .weld-rows-scroll tr[data-cross-line="true"]:hover { background:color-mix(in srgb, #3b82f6 32%, var(--background)); }
-.weld-rows-scroll tr[data-cross-line="true"] td.weld-number { background:inherit; }
-.weld-cross-line > span:not([data-slot]) { display:inline-block; max-width:10rem; margin-left:5px; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
+.weld-rows-scroll tr[data-cross-line-supplement="true"] { background:#eaf3ff; }
+.weld-rows-scroll tr[data-cross-line-supplement="true"]:hover { background:#dcecff; }
+.dark .weld-rows-scroll tr[data-cross-line-supplement="true"] { background:color-mix(in srgb, #3b82f6 24%, var(--background)); }
+.dark .weld-rows-scroll tr[data-cross-line-supplement="true"]:hover { background:color-mix(in srgb, #3b82f6 32%, var(--background)); }
+.weld-rows-scroll tr[data-cross-line-supplement="true"] td.weld-number { background:inherit; }
+.weld-cross-line > span:not([data-slot]) { display:inline-block; max-width:10rem; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
+.weld-cross-line > [data-slot="badge"] + span { margin-left:5px; }
 .job-status { display:flex; flex-shrink:0; align-items:center; justify-content:space-between; gap:8px; border-top:1px solid var(--border); padding-top:8px; font-size:11px; color:var(--muted-foreground); }
 .job-status .action-row { gap:6px; }
 .empty-workspace { grid-column:auto; min-height:0; }

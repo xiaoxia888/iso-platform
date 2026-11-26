@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.domain.models import InputError
 from app.main import create_app
 from app.services import pdms_sync
-from tests.fixtures import idf
+from tests.fixtures import bundle, idf
 
 
 class NativeSourceTests(TestCase):
@@ -185,6 +185,42 @@ class NativeSourceTests(TestCase):
         self.assertEqual(response.status_code, 400, response.text)
         self.assertIn(diagnostic, response.json()['detail'])
 
+    def test_upload_and_native_sync_replace_the_same_pipeline_only_within_its_zone(self):
+        from tests.test_native_bundle import native_files
+
+        project_id = self.project['id']
+        site = self.client.post('/api/drawing-tree/sites', json={'name': 'S', 'project_id': project_id}).json()
+        zone, other_zone = [self.client.post('/api/drawing-tree/zones', json={'name': name, 'site_id': site['id']}).json()['id']
+                            for name in ('Z', 'OTHER')]
+        row = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z')
+
+        def upload(zone_id):
+            response = self.client.post('/api/tasks', data={'mode': 'restore', 'project_id': project_id,
+                                        'zone_id': zone_id, 'allow_partial': 'true'},
+                                        files=[('files', ('renamed.idf', idf()))])
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()['task']['pipelines'][0]['id']
+
+        def active_ids():
+            return {job['id'] for job in self.service.store.list()}
+
+        other = upload(other_zone)
+        original = upload(zone)
+        current = upload(zone)
+        self.assertNotEqual(original, current)
+        self.assertEqual(active_ids(), {current, other})
+        with (patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'inspect', return_value=[row]),
+              patch.object(pdms_sync, 'run', side_effect=lambda *args: native_files(args[-1]))):
+            response = self.client.post(f'/api/projects/{project_id}/pdms/pull', json={'refs': [row['ref']]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['failed'], [])
+        synced, = response.json()['items']
+        self.assertNotEqual(synced['id'], current)
+        self.assertEqual(active_ids(), {synced['id'], other})
+        latest = upload(zone)
+        self.assertEqual(active_ids(), {latest, other})
+
     def test_project_choice_overrides_shared_uploaded_template(self):
         from app.api import pdms_template_routes
 
@@ -240,91 +276,96 @@ class NativeSourceTests(TestCase):
         self.assertTrue(state['available'])
         self.assertEqual(state['last_synced_at'],before['source_origin']['exported_at'])
 
-    def test_disconnected_pipe_falls_back_to_owned_branches_and_groups_valid_drawings(self):
-        import zipfile
+    def test_disconnected_native_pipe_reports_engine_error_and_retains_whole_copy(self):
         from tests.test_native_bundle import native_files
 
         branches = [dict(name='/B01', ref='=1/3'), dict(name='/B02', ref='=1/4')]
         row = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z', branches=branches)
-        tasks = self.client.app.state.tasks
-        failed_branch = '/B01'
-        whole_pipe = False
+        diagnostics = '(33:195) BRANCH /B02 is not in the network\n(33:160) PIPE /TEST will not be detailed'
+        endpoints = f'/api/projects/{self.project["id"]}/pdms'
+        fail = True
 
         def native(*args):
             macro, directory = args[-2:]
             script = macro.read_text(encoding='gb18030')
-            if 'DETAIL PIPE' in script:
-                self.assertIn('DETAIL PIPE =1/2', script)
-                if whole_pipe:
-                    native_files(directory)
-                else:
-                    (directory/'engine.log').write_text(
-                        '(33:195) BRANCH /B02 is not in the network\n', encoding='utf-8')
-                return
-            sections = []
-            for index, branch in enumerate(branches):
-                name = branch['name']
-                self.assertIn(f'DETAIL BRANCH {branch["ref"]}', script)
-                work = directory/f'branch-{index}'
-                native_files(work)
-                (work/'drawing.idf').write_bytes(idf().replace(b'TEST', name[1:].encode()))
-                sections.append(f'PDMS_ISO_DETAIL_{index}\nThe following drawings {name}\nPlotted\n')
-                if name == failed_branch:
-                    (work/'isodraft-messages.txt').write_text('DATA FAULT, DOUBLEBACK PIPE\n', encoding='utf-8')
-            (directory/'engine.log').write_text(''.join(sections)+'PDMS_ISO_DETAIL_END\n', encoding='utf-8')
+            self.assertIn('DETAIL PIPE =1/2', script)
+            self.assertNotIn('DETAIL BRANCH', script)
+            native_files(directory)
+            if fail:
+                # PDMS can leave files behind even when the whole pipe failed.
+                (directory/'engine.log').write_text(diagnostics+'\n', encoding='utf-8')
+
+        def sync():
+            response = self.client.post(endpoints+'/pull', json={'refs': [row['ref']]})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
 
         with (patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
               patch.object(pdms_sync, 'inspect', return_value=[row]),
               patch.object(pdms_sync, 'run', side_effect=native) as engine):
-            def sync():
-                return pdms_sync.pull(self.service, tasks, self.project, [row['ref']])
+            initial = sync()
+            self.assertEqual(initial['items'], [])
+            self.assertEqual(initial['sync'][row['ref']]['status'], 'failed')
+            self.assertIn(diagnostics, initial['failed'][0]['error'])
+            self.assertEqual(self.service.store.list(), [])
+            self.assertEqual(engine.call_count, 1)
+            log = self.client.get(endpoints+'/log', params={'ref': row['ref']})
+            self.assertEqual(log.status_code, 200)
+            self.assertEqual(log.text.splitlines(), diagnostics.splitlines())
 
-            first = sync()
-            self.assertFalse(first['failed'])
-            self.assertEqual(engine.call_count, 2)
-            self.assertEqual([item['name'] for item in first['items']], ['B02'])
-            state = first['sync'][row['ref']]
-            self.assertEqual((state['status'], state['branches'], state['branch_count'], state['pages']), ('partial', 1, 2, 2))
-            self.assertIn('/B01', state['error'])
-            self.assertIn('DATA FAULT, DOUBLEBACK PIPE', state['error'])
-            log = self.client.get(f'/api/projects/{self.project["id"]}/pdms/log', params={'ref':row['ref']}).text
-            self.assertIn('(33:195) BRANCH /B02 is not in the network', log)
-            self.assertIn('--- DETAIL BRANCH /B01 ---', log)
+            fail = False
+            item, = sync()['items']
+            before = self.service.store.get(item['id'])
 
-            job = self.service.store.get(first['items'][0]['id'])
-            self.assertEqual(job['source_origin']['ref'], row['ref'])
-            self.assertEqual(job['source_origin']['branch'], branches[1])
-            self.assertEqual(self.client.app.state.tree.pipelines(job['zone_id'], 'TEST')['total'], 1)
-            task = tasks.get(job['task_id'])
-            self.assertEqual(task['title'], 'TEST')
-            tasks.submit(task['id'], 'draw', task['revision'])
-            tasks.execute(task['id'], 'draw')
-            self.assertEqual(tasks.get(task['id'])['status'], 'partial')
-            self.assertTrue(tasks.get(task['id'])['result']['incomplete'])
-            with zipfile.ZipFile(tasks.artifact(task['id'], 'delivery.zip')) as archive:
-                self.assertEqual(set(archive.namelist()), {
-                    'TEST/B02/B02.idf', 'TEST/B02/B02.pdf',
-                    *(f'TEST/B02/B02_Sht_{page}.{extension}' for page in (1, 2) for extension in ('plt', 'hit')),
-                })
+            fail = True
+            failed = sync()
+            self.assertEqual(failed['items'], [])
+            self.assertIn(diagnostics, failed['failed'][0]['error'])
+            self.assertEqual(engine.call_count, 3)
+            self.assertEqual(self.service.store.list(), [before])
+            status = self.client.get(endpoints+'/status').json()['items'][row['ref']]
+            self.assertEqual(status['status'], 'failed')
+            self.assertTrue(status['available'])
+            self.assertEqual(status['last_synced_at'], before['source_origin']['exported_at'])
 
-            failed_branch = ''
-            repaired = sync()
-            self.assertEqual(repaired['sync'][row['ref']]['status'], 'synced')
-            self.assertEqual(repaired['sync'][row['ref']]['pages'], 4)
-            jobs = self.service.store.list()
-            self.assertEqual({job['name'] for job in jobs}, {'B01', 'B02'})
-            self.assertEqual(len({job['task_id'] for job in jobs}), 1)
+    def test_old_branch_pictures_are_unavailable_as_whole_pipes(self):
+        from app.services.pdms_sync_state import PdmsSyncState
+        from tests.test_native_bundle import native_files
 
-            failed_branch = '/B02'
-            retained = sync()
-            self.assertFalse(retained['items'])
-            self.assertIn('已保留上次同步的数据', retained['failed'][0]['error'])
-            self.assertEqual(self.service.store.list(), jobs)
+        project_id = self.project['id']
+        site = self.client.post('/api/drawing-tree/sites', json={'name': 'S', 'project_id': project_id}).json()
+        zone = self.client.post('/api/drawing-tree/zones', json={'name': 'Z', 'site_id': site['id']}).json()
+        branch = dict(name='/B01', ref='=1/3')
+        row = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z')
+        task = self.client.app.state.tasks.create(
+            'paired', [(name.replace('TEST', 'B01'), data.replace(b'TEST', b'B01') if name.endswith('.idf') else data)
+                       for name, data in bundle()], project_id, zone_id=zone['id'])
+        store = self.service.store
+        job = store.get(task['pipelines'][0]['id'])
+        origin = dict(row, kind='pdms', project='SAM', mdb='/SAMPLE', branch=branch, branch_count=2,
+                      format='idf+plt+hit', bundle={'pages': 2, 'files': job['inputs']})
+        store.save(dict(job, source_origin=origin))
+        record = store.entity('drawing-task', task['id'])
+        store.put_entity('drawing-task', task['id'], dict(record, native_branch_count=2))
+        source = PdmsSyncState(store, self.project)
+        source.update(row, status='synced', phase='')
 
-            whole_pipe = True
-            self.assertEqual(sync()['sync'][row['ref']]['status'], 'synced')
-            self.assertEqual([job['name'] for job in self.service.store.list()], ['TEST'])
-            self.assertEqual(engine.call_count, 7)
+        status = source.listing()[row['ref']]
+        self.assertEqual(status['status'], 'incomplete')
+        self.assertFalse(status['available'])
+        self.assertEqual(self.client.get(f"/api/drawing-tree/zones/{zone['id']}/pipelines").json()['total'], 0)
+        scope = dict(project_id=project_id, kind='zone', node_id=zone['id'])
+        self.assertEqual(self.client.post('/api/workspace/pipelines', json={'scope': scope}).json()['total'], 0)
+        self.assertEqual(self.client.get('/api/tasks', params={'project_id': project_id}).json()['total'], 0)
+        self.assertEqual(store.list()[0]['id'], job['id'])
+
+        with (patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'inspect', return_value=[row]),
+              patch.object(pdms_sync, 'run', side_effect=lambda *args: native_files(args[-1]))):
+            result = pdms_sync.pull(self.service, self.client.app.state.tasks, self.project, [row['ref']])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(result['sync'][row['ref']]['status'], 'synced')
+        self.assertEqual([saved['name'] for saved in store.list()], ['TEST'])
 
     def test_sync_state_is_source_scoped_and_deleted_pipelines_are_not_synced(self):
         from app.services.pdms_sync_state import PdmsSyncState

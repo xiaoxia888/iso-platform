@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from app.domain.models import InputError
 from app.services.paging import search_value
+from app.services.pipelines import whole_pipeline_filter
 
 
 class Scope(BaseModel):
@@ -19,6 +20,7 @@ def selected_ids(service, scope):
     service.projects.get(scope.project_id)
     values = [scope.project_id]
     where = "json_extract(j.payload,'$.project_id')=? AND json_extract(t.payload,'$.deleted_at') IS NULL"
+    where += ' AND ' + whole_pipeline_filter('j.payload')
     if scope.kind in {'site','zone'}:
         service.store.directory(scope.node_id)
         node = service.store.entity('drawing-'+scope.kind, scope.node_id)

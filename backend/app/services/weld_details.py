@@ -4,21 +4,13 @@ import math
 import re
 
 from app.domain.geometry import point_key, segment_distance
+from app.domain.connections import dn_mm
 from app.domain.weld_table import coordinate_text
 from app.domain.branches import WALL_KINDS
 from app.services.welds import is_weldable
 
 
-def dn_mm(raw, unit):
-    if unit == 'mm':
-        return raw
-    inches = raw/16
-    pairs = {0.125:6,.25:8,.375:10,.5:15,.75:20,1:25,1.25:32,1.5:40,2:50,2.5:65,3:80,4:100,5:125,6:150,
-             8:200,10:250,12:300,14:350,16:400,18:450,20:500,24:600,36:900}
-    return pairs.get(round(inches, 4), '')
-
-
-def physical_tubes(model):
+def physical_tubes(model, welds=()):
     pipes = [part for part in model.components if part.kind == 'pipe' and len(part.ports) == 2]
     at = defaultdict(list)
     for part in pipes:
@@ -26,6 +18,8 @@ def physical_tubes(model):
             at[point_key(point,1)].append(part)
     connections = {point_key(point,1) for part in model.components if part.kind in {'support','olet'} for point in part.ports[:1]}
     explicit = {point_key(point,1) for part in model.components if part.kind == 'weld' for point in part.ports}
+    explicit.update(point_key(port['xyz_mm'], 1) for row in welds if row.get('topology_port_mm')
+                    for port in row['connection_ports'] if 'xyz_mm' in port)
     graph = defaultdict(set)
     for point, parts in at.items():
         if len(parts) != 2 or point in explicit:
@@ -82,7 +76,7 @@ def side_data(part, model, resolver, tubes, welds, root, split_side=None):
         positions=[0.,1.]
         for weld in welds:
             if weld['kind']!='bw':continue
-            gap,fraction=segment_distance(weld['xyz_mm'],a,b)
+            gap,fraction=segment_distance(weld.get('topology_port_mm',weld['xyz_mm']),a,b)
             if gap<.15 and 0<fraction<1:positions.append(fraction)
         _,fraction=segment_distance(root,a,b)
         bounds=sorted(set(positions))
@@ -110,27 +104,19 @@ def side_data(part, model, resolver, tubes, welds, root, split_side=None):
 
 
 def enrich_welds(model, welds, resolver, dimensions):
-    tubes=physical_tubes(model)
+    tubes=physical_tubes(model,welds)
     sizes={round(row['dn'],4):row for row in dimensions}
     for row in welds:
         pair=owner_pair(model,row,tubes)
         split=False
         if len(pair)==1 and pair[0].id in tubes and row['kind']=='bw':
             group=tubes[pair[0].id]
-            gap,fraction=segment_distance(row['xyz_mm'],group['start'],group['end'])
+            gap,fraction=segment_distance(row.get('topology_port_mm',row['xyz_mm']),group['start'],group['end'])
             split=gap<.15 and 1e-7<fraction<1-1e-7
             if split:pair=pair*2
-        sides=[side_data(part,model,resolver,tubes,welds,row['xyz_mm'],i if split else None) for i,part in enumerate(pair)]
-        if len(sides)==1 and row.get('boundary_peer'):
-            from app.domain.models import Component,Pipeline
-            peer=row['boundary_peer'];part=Component(**peer['part'])
-            remote=Pipeline(peer['pipeline'],'',[],(0,0,0),peer['bore_unit'],[part],{part.material:peer['material']},{},[])
-            side=side_data(part,remote,resolver,physical_tubes(remote),[],peer['xyz_mm'])
-            previous=next((value for value in peer.get('sides',[]) if value.get('component_id')==part.id),{})
-            for key in ('quantity','unit','coordinate','physical_key'):
-                if key in previous:side[key]=previous[key]
-            side.update(pipeline=peer['pipeline'],job_id=peer['job_id'])
-            sides.append(side)
+        points={port['component_id']:port['xyz_mm'] for port in row.get('connection_ports',[]) if 'xyz_mm' in port}
+        sides=[side_data(part,model,resolver,tubes,welds,points.get(part.id,row['xyz_mm']),i if split else None)
+               for i,part in enumerate(pair)]
         dn=dn_mm(row['bore_raw'],row['bore_unit'])
         if not dn:dn=min((side['dn'] for side in sides if side['dn']),default='')
         size=sizes.get(round(dn,4)) if dn else None

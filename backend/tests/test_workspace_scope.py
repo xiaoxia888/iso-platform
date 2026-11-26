@@ -12,7 +12,7 @@ from app.services.workspace_scope import Scope, selected_ids
 from app.services.segmentation import segment_job
 from app.domain.models import InputError
 from app.domain.materials import MaterialInput
-from tests.fixtures import bundle, connected_idfs, geometry, idf
+from tests.fixtures import bundle, connected_idfs, geometry, idf, text
 
 
 class WorkspaceScopeTests(TestCase):
@@ -61,12 +61,17 @@ class WorkspaceScopeTests(TestCase):
         self.assertEqual([r['id'] for r in value['items']],[a['id']])
         self.assertNotIn(other['id'],value['job_ids'])
 
-    def test_excel_weld_export_keeps_materials_and_highlights_all_cross_line_cells(self):
+    def test_excel_weld_export_marks_only_cross_line_supplements(self):
         source_a, source_b = connected_idfs()
         a = self.pipe('A', data=source_a)
         b = self.pipe('B', data=source_b)
-        self.service.number_welds_batch([a['id'], b['id']])
-        scope = Scope(project_id='default', kind='pipelines', job_ids=[a['id'], b['id']]).model_dump()
+        reference = text(-30, 'B').encode()
+        with_weld = source_a.replace(reference, geometry(120, skey='BW').encode() + b'\n' + reference)
+        original = self.pipe('A', self.z2, data=with_weld)
+        peer_job = self.pipe('B', self.z2, data=source_b)
+        job_ids = [job['id'] for job in (a, b, original, peer_job)]
+        self.service.number_welds_batch(job_ids)
+        scope = Scope(project_id='default', kind='pipelines', job_ids=job_ids).model_dump()
         response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds-xlsx'})
         self.assertEqual(response.status_code, 200, response.text if not response.is_success else '')
         self.assertTrue(response.headers['content-type'].endswith('spreadsheetml.sheet'))
@@ -81,13 +86,19 @@ class WorkspaceScopeTests(TestCase):
 
         fields = values(rows[0])
         interface, peer = (fields.index(name) for name in ('接口类型', '相邻管线号'))
-        cross, = [row for row in rows[1:] if values(row)[interface] == '跨线口']
-        cells = values(cross)
+        supplement, = [row for row in rows[1:] if values(row)[interface] == '跨线补焊']
+        cells = values(supplement)
         self.assertEqual(cells[peer], 'B')
-        for field in ('焊接材料1', '焊接材料2'):
-            self.assertEqual(cells[fields.index(field)], 'P-CS')
-        self.assertEqual({cell.get('s') for cell in cross}, {'2'})
-        self.assertTrue(any(all(cell.get('s') == '0' for cell in row) for row in rows[1:]))
+        self.assertEqual(cells[fields.index('焊接材料1')], 'P-CS')
+        self.assertEqual(cells[fields.index('焊接材料2')], '')
+        self.assertEqual({cell.get('s') for cell in supplement}, {'2'})
+        reused, = [row for row in rows[1:] if values(row)[peer] == 'B' and not values(row)[interface]]
+        self.assertEqual({cell.get('s') for cell in reused}, {'0'})
+        self.assertTrue(all({cell.get('s') for cell in row} == {'0'} for row in rows[1:] if row is not supplement))
+        for job, expected in ((a, True), (original, False)):
+            detail = self.client.get(f'/api/jobs/{job["id"]}').json()
+            linked, = [row for row in detail['welds'] if row.get('other_pipeline') == 'B']
+            self.assertIs(linked['cross_line_supplement'], expected)
         self.assertEqual(styles.find('s:fills/s:fill/s:patternFill/s:fgColor', ns).get('rgb'), 'FFEAF3FF')
         self.assertEqual(sheet.find('s:autoFilter', ns).get('ref'), f'A1:Z{len(rows)}')
         self.assertEqual(self.client.get(f'/api/jobs/{a["id"]}/welds.xlsx').status_code, 200)

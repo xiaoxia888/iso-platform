@@ -6,9 +6,27 @@ from pathlib import Path
 from app.domain.models import ConflictError
 from app.services.storage import timestamp
 
-def duplicates(store,project_id,name,zone_id):
+WHOLE_PIPELINE_TASK = "COALESCE(json_extract(payload,'$.native_branch_count'),0)=0"
+
+
+def whole_pipeline_filter(payload='payload'):
+    return f"COALESCE(json_type({payload},'$.source_origin.branch'),'null')<>'object'"
+
+
+def duplicates(store, project_id, name, zone_id, *, include_native_branches=False):
+    names = "json_extract(payload,'$.name')=? COLLATE NOCASE"
+    values = [project_id, zone_id or '', name]
+    if include_native_branches and zone_id:
+        names += """ OR (json_extract(payload,'$.source_origin.kind')='pdms'
+                       AND json_type(payload,'$.source_origin.branch')='object'
+                       AND ltrim(json_extract(payload,'$.source_origin.name'),'/')=? COLLATE NOCASE)"""
+        values.append(name)
     with store.connection() as db:
-        rows=db.execute("SELECT payload FROM jobs WHERE json_extract(payload,'$.project_id')=? AND json_extract(payload,'$.name')=? COLLATE NOCASE AND COALESCE(json_extract(payload,'$.zone_id'),'')=? ORDER BY json_extract(payload,'$.created_at'),id",(project_id,name,zone_id or '')).fetchall()
+        rows = db.execute(f"""
+            SELECT payload FROM jobs WHERE json_extract(payload,'$.project_id')=?
+              AND COALESCE(json_extract(payload,'$.zone_id'),'')=? AND ({names})
+            ORDER BY json_extract(payload,'$.created_at'),id
+        """, values).fetchall()
     return [json.loads(r[0]) for r in rows]
 
 def inherit(new,old):

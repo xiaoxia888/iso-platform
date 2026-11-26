@@ -12,7 +12,7 @@ from app.rendering.layout import place_labels
 from app.rendering.fonts import LABEL_SIZE_MM, label_font, label_metrics
 from app.rendering.native_pdf import draw_pdf_base, svg_pdf_base
 from app.rendering.plt_pdf import draw_plt_base
-from app.domain.weld_table import FIELDS, table_cells
+from app.domain.weld_table import FIELDS, is_cross_line_supplement, table_cells
 from app.domain.location_state import effective_location_status,location_notes
 from app.rendering.label_geometry import diamond
 from app.rendering.workbook import table_workbook
@@ -34,17 +34,18 @@ def weld_workbook(welds):
     headers = [*FIELDS[:3], '接口类型', '相邻管线号', *FIELDS[3:]]
     widths = {'管线号': 35, '相邻管线号': 35, '描述1': 54, '描述2': 54}
     widths.update(dict.fromkeys(('元件1坐标', '元件2坐标', '焊点位置'), 30))
+    supplement_label = '跨线补焊'
 
     def values():
         for weld in welds:
             cells = table_cells(weld)
-            peer = weld.get('other_pipeline') or ''
-            cells.update({'接口类型': '跨线口' if peer or weld['source'] == 'boundary' else '', '相邻管线号': peer})
+            cells.update({'接口类型': supplement_label if is_cross_line_supplement(weld) else '',
+                          '相邻管线号': weld.get('other_pipeline') or ''})
             yield [cells[name] for name in headers]
 
     type_column = headers.index('接口类型')
     return table_workbook('焊口表', headers, [widths.get(name, 16) for name in headers], values(),
-                          highlight=lambda row: row[type_column] == '跨线口')
+                          highlight=lambda row: row[type_column] == supplement_label)
 
 
 def svg_document(sheet, placements=()):

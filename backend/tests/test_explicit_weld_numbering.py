@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 from app.domain.models import Component,Pipeline
 from app.domain.rules import WeldRules
+from app.domain.weld_table import table_cells
 from app.parsers.idf import parse_idf
 from app.services.end_welds import build_end_plans
-from app.services.jobs import Jobs
+from app.services.jobs import Jobs, public_job
 from app.services.welds import build_welds
 from tests.fixtures import bundle,connected_idfs,segment,idf,geometry,text
 
@@ -27,7 +28,55 @@ def end_model(name,kind='elbow',with_weld=False,peer=''):
     return job,model,rows
 
 
+def model_idf(name, records):
+    seed = [geometry(100, b=(4500, 0, 0), material=1), text(-39, 'LSTU_1/1'),
+            geometry(120), text(-39, '1/1')]
+    return idf().replace('\n'.join(seed).encode(), '\n'.join(records).encode()).replace(b'TEST', name.encode())
+
+
+def offset_continuations(*, offset=.59, tee_bore=48, tee_end=.45, tee_center=60):
+    a = model_idf('A', [
+        geometry(110, (-102, 0, 0), (-100, 0, 0)),
+        geometry(105, (-100, 0, 0), (0, 0, 0), bore=48, material=1, skey='FLWN'),
+        text(-39, 'FLANGE-A'),
+        geometry(120, (offset, 0, 0), (offset, 0, 0), bore=48, skey='BW'),
+        text(-30, 'B'),
+    ])
+    center, outlet = (tee_center, 0, 0), (tee_end, 0, 0)
+    b = model_idf('B', [
+        geometry(45, (tee_center, -100, 0), center, bore=96, material=1, skey='TEBW'),
+        text(-39, 'TEE-B'),
+        geometry(46, center, outlet, bore=tee_bore),
+        geometry(120, outlet, outlet, bore=tee_bore, skey='BW').replace('       0 ,', ' 1100000 ,'),
+        text(-30, 'A'),
+        geometry(47, center, (tee_center, 100, 0), bore=96),
+    ]).replace(text(-21, 'PIPE CS BW').encode(), text(-21, 'TEE ANSI B16.9 BW SCH40 ASTM A234-WPB').encode())
+    return a, b
+
+
 class EndWeldTests(unittest.TestCase):
+    def test_widening_requires_size_direction_mutual_distance_and_a_unique_pair(self):
+        for options in ({'offset':1.01}, {'tee_bore':64}, {'tee_center':-60}, {'tee_end':1.2}, {}):
+            with self.subTest(options=options or 'two neighbouring pipes'):
+                models = [parse_idf(data) for data in offset_continuations(**options)]
+                entries = [({'id':model.name,'project_id':'project','zone_id':'zone'},model,[]) for model in models]
+                if not options:
+                    entries.append((dict(entries[1][0],id='B-copy'),deepcopy(models[1]),[]))
+                plans = build_end_plans(entries)
+                self.assertFalse(any(r.get('explicit_weld_component_id') for r in plans['A']['additions']))
+
+    def test_offset_internal_weld_joins_its_two_ends_without_an_inferred_duplicate(self):
+        spot = (0, 1, 0)
+        model = parse_idf(model_idf('LOCAL', [
+            geometry(100, (-100, 0, 0), (0, 0, 0), material=1), text(-39, 'FIRST'),
+            geometry(120, spot, spot, skey='BW'),
+            geometry(100, (0, 0, 0), (100, 0, 0), material=1), text(-39, 'SECOND'),
+        ]))
+        welds, _ = build_welds(model,WeldRules(),number=False,split_plan=[],boundaries=[])
+        weld, = welds
+        self.assertEqual((weld['source'],weld['xyz_mm'],weld['topology_port_mm']),('explicit',list(spot),[0,0,0]))
+        self.assertEqual(weld['component_refs'],['FIRST','SECOND'])
+
     def test_explicit_idf_weld_keeps_ownership_when_the_other_side_is_a_fitting(self):
         a=end_model('A',peer='B');b=end_model('B','pipe',True,'A')
         plans=build_end_plans([a,b])
@@ -103,6 +152,56 @@ class ExplicitNumberingTests(unittest.TestCase):
         temp=TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.jobs=Jobs(Path(temp.name),start_worker=False);self.addCleanup(self.jobs.close)
 
+    def test_offset_source_weld_keeps_ownership_and_materials_through_import_and_numbering(self):
+        a, b = offset_continuations()
+        rules = WeldRules(end_weld_mode='deal-end',numbering_order='main-first')
+        first = self.jobs.create('restore',[('A.idf',a)],rules=rules)
+        original, = first['welds']
+        side, = original['sides']
+        flange = next(part for part in parse_idf(a).components if part.reference == 'FLANGE-A')
+        self.assertEqual(side['component_id'], flange.id)
+        self.assertIsNone(original.get('boundary_peer'))
+        self.jobs.execute(first['id'],'classify')
+        classified = self.jobs.store.get(first['id'])
+        self.assertEqual(classified['prefabrication_result']['unknown'],0)
+        self.jobs.edit_weld(first['id'],original['weld_id'],{'number':'KEEP-15'},classified['revision'])
+        second = self.jobs.create('restore',[('B.idf',b)],rules=rules)
+        self.assertEqual(second['welds'],[])
+        self.assertEqual(self.jobs.store.get(first['id'])['welds'][0]['connection_role'],'pipeline-end')
+
+        for selection in ([first['id'],second['id']],[first['id']]):
+            saved, *_ = self.jobs.number_welds_batch(selection)
+            weld, = saved['welds']
+            self.assertEqual((weld['weld_id'],weld['xyz_mm'],weld['source_line'],weld['number']),
+                             (original['weld_id'],original['xyz_mm'],original['source_line'],'KEEP-15'))
+            self.assertEqual(weld['boundary_evidence']['port']['p_point'],1)
+            self.assertEqual(weld['boundary_peer']['port']['p_point'],3)
+            self.assertEqual(weld['other_pipeline'],'B')
+            self.assertEqual([side['component_id'] for side in weld['sides']], [flange.id])
+            self.assertEqual(table_cells(weld)['焊接材料2'], '')
+            self.assertEqual(self.jobs.store.get(second['id'])['welds'],[])
+
+        self.jobs.execute(first['id'],'classify')
+        saved = self.jobs.store.get(first['id'])
+        self.assertEqual(saved['prefabrication_result']['unknown'],0)
+        self.assertEqual(saved['prefabrication_result']['shop']+saved['prefabrication_result']['field'],1)
+
+    def test_legacy_cross_line_material_is_removed_from_current_table_and_exports(self):
+        a, b = offset_continuations()
+        owner = self.jobs.create('restore', [('A.idf', a)])
+        self.jobs.create('restore', [('B.idf', b)])
+        job = self.jobs.store.get(owner['id'])
+        weld, = job['welds']
+        self.assertEqual(weld['other_pipeline'], 'B')
+        weld['details'].update({'焊接材料2': 'COPIED-TEE', '材质2': 'COPIED-GRADE', '管路等级': 'OTHER-SPEC'})
+        weld['sides'].append({'job_id': weld['boundary_peer']['job_id'], 'pipeline': 'B', 'spec': 'OTHER-SPEC'})
+        viewed, = public_job(job)['welds']
+        self.assertEqual(len(viewed['sides']), 1)
+        self.assertEqual(viewed['cells']['焊接材料2'], '')
+        self.assertEqual(table_cells(weld)['材质2'], '')
+        self.assertNotIn('OTHER-SPEC', table_cells(weld)['管路等级'])
+        self.assertEqual(viewed['other_pipeline'], 'B')
+
     def test_import_and_drawing_do_not_generate_numbers_but_explicit_action_does(self):
         job=self.jobs.create('paired',bundle())
         self.assertTrue(job['welds']);self.assertTrue(all(not r['number'] for r in job['welds']))
@@ -163,8 +262,8 @@ class ExplicitNumberingTests(unittest.TestCase):
             joint=next(r for r in owner['welds'] if r.get('other_pipeline')=='A')
             self.assertEqual(joint['number'],'1')
             self.assertEqual(joint['boundary_evidence']['status'],'confirmed')
-            self.assertEqual(len(joint['sides']),2)
-            self.assertEqual(joint['sides'][1]['pipeline'],'A')
+            self.assertEqual(len(joint['sides']),1)
+            self.assertEqual(joint['boundary_peer']['pipeline'],'A')
 
     def test_cross_line_start_is_numbered_in_position_and_can_be_edited(self):
         a, b = connected_idfs()

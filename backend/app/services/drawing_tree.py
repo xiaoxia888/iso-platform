@@ -4,6 +4,7 @@ import math
 import uuid
 from app.domain.models import InputError
 from app.services.paging import entity_page,search_value
+from app.services.pipelines import cleanup_retired, require_retirable, retire_records, whole_pipeline_filter
 from app.services.storage import timestamp
 
 
@@ -58,19 +59,18 @@ class DrawingTree:
     def pipelines(self,zone_id,search='',page=1,limit=20,selected_id=''):
         self.zone(zone_id)
         # Rank also handles legacy duplicates until that pipeline is imported again.
-        base="""WITH ranked AS (
+        base=f"""WITH ranked AS (
             SELECT j.id,j.updated,j.payload,ROW_NUMBER() OVER (
                 PARTITION BY json_extract(j.payload,'$.name') COLLATE NOCASE
                 ORDER BY json_extract(j.payload,'$.created_at') DESC,j.id DESC) AS position
             FROM jobs j JOIN entities t ON t.kind='drawing-task' AND t.id=json_extract(j.payload,'$.task_id')
             WHERE json_extract(j.payload,'$.zone_id')=? AND json_extract(t.payload,'$.deleted_at') IS NULL
+              AND {whole_pipeline_filter('j.payload')}
         ) """
         where='position=1';values=[zone_id]
         if search.strip():
-            where += (" AND (json_extract(payload,'$.name') LIKE ? ESCAPE '\\'"
-                      " OR (json_extract(payload,'$.source_origin.branch') IS NOT NULL"
-                      " AND json_extract(payload,'$.source_origin.name') LIKE ? ESCAPE '\\'))")
-            values.extend([search_value(search)] * 2)
+            where += " AND json_extract(payload,'$.name') LIKE ? ESCAPE '\\'"
+            values.append(search_value(search))
         with self.store.connection() as db:
             if selected_id and not search.strip():
                 focus=db.execute(base+"SELECT row_no FROM (SELECT id,ROW_NUMBER() OVER (ORDER BY json_extract(payload,'$.name') COLLATE NOCASE,id) AS row_no FROM ranked WHERE position=1) WHERE id=?",[zone_id,selected_id]).fetchone()
@@ -87,6 +87,7 @@ class DrawingTree:
         from app.services.pdms_sync_state import cleanup_attempt_logs, detach_node_attempts
 
         with self.store.lock:
+            legacy = []
             with self.store.connection() as db:
                 if kind=='site':
                     site,zone=self.site(key),None
@@ -94,9 +95,16 @@ class DrawingTree:
                 else:
                     node=self.zone(key)
                     site,zone=self.site(node['site_id']),node['name']
-                    count=db.execute("SELECT COUNT(*) FROM jobs WHERE json_extract(payload,'$.zone_id')=?",(key,)).fetchone()[0]
+                    scope = "json_extract(payload,'$.zone_id')=?"
+                    count = db.execute(f'SELECT COUNT(*) FROM jobs WHERE {scope} AND {whole_pipeline_filter()}', (key,)).fetchone()[0]
+                    if not count:
+                        ids = [row[0] for row in db.execute(
+                            f'SELECT id FROM jobs WHERE {scope} AND NOT ({whole_pipeline_filter()})', (key,))]
+                        legacy = require_retirable(self.store, ids)
                 if count:raise InputError('该节点仍有下级节点或管线，请先删除下级。')
                 attempts=detach_node_attempts(db,site['project_id'],site['name'],zone)
+                retire_records(self.store, db, legacy)
                 db.execute('DELETE FROM entities WHERE kind=? AND id=?',('drawing-'+kind,key))
+            cleanup_retired(self.store, legacy)
             cleanup_attempt_logs(self.store,attempts)
         return {'deleted':True}

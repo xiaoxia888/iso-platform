@@ -16,13 +16,12 @@ import { usePdmsProjects } from './PdmsProjectField'
 const MAX_SYNC_OBJECTS = 2000
 
 function syncCounts(states: (PdmsSync|undefined)[]) {
-  let success = 0, partial = 0, failed = 0
+  let success = 0, failed = 0
   for (const state of states) {
     if (state?.status === 'synced') success++
-    if (state?.status === 'partial') partial++
     if (state?.status === 'failed') failed++
   }
-  return { success, partial, failed, done: success + partial + failed, total: states.length }
+  return { success, failed, done: success + failed, total: states.length }
 }
 
 export function PdmsDialog({ project, onClose, onDone }: { project:Project; onClose:()=>void; onDone:()=>Promise<void> }) {
@@ -90,11 +89,11 @@ export function PdmsDialog({ project, onClose, onDone }: { project:Project; onCl
       setStatusError('')
       applyStates(value.sync)
       const states = Object.entries(value.sync)
-      setSelected(new Set(states.filter(([, state]) => state.status === 'failed' || state.status === 'partial').map(([ref]) => ref)))
-      const {success, partial, failed} = syncCounts(states.map(([, state]) => state))
-      const message = `已同步 ${success} 个对象${partial ? `，部分出图 ${partial} 个` : ''}${failed ? `，${failed} 个失败` : ''}。`
-      if (!partial && !failed) toast.success(message)
-      else if (success || partial) toast.warning(message)
+      setSelected(new Set(states.filter(([, state]) => state.status === 'failed').map(([ref]) => ref)))
+      const {success, failed} = syncCounts(states.map(([, state]) => state))
+      const message = `已同步 ${success} 个对象${failed ? `，${failed} 个失败` : ''}。`
+      if (!failed) toast.success(message)
+      else if (success) toast.warning(message)
       else toast.error(`同步失败 ${failed} 个对象，请展开对应节点查看原因。`)
       try {await onDone()} catch(error) {setError(`同步结果已保存，项目列表刷新失败：${(error as Error).message}`)}
     } catch (error) {
@@ -105,7 +104,7 @@ export function PdmsDialog({ project, onClose, onDone }: { project:Project; onCl
   }
   return <Dialog open onOpenChange={open => { if (!open && !busy) onClose() }}><DialogContent className="pdms-source-dialog">
     <DialogHeader><DialogTitle>读取 PDMS · {project.name}</DialogTitle><DialogDescription>
-      {projectName} · {project.pdms_source?.mdb}。下方是 PDMS 源模型，可按 SITE、ZONE 或单个对象勾选。同一 ZONE 内同名对象会覆盖平台副本。
+      {projectName} · {project.pdms_source?.mdb}。可按 SITE、ZONE 或管线勾选。整线同步成功后覆盖同一 ZONE 内的同名副本。
     </DialogDescription></DialogHeader>
     <div className="pdms-source-filters"><Input aria-label="搜索原生管线" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索 PIPE、SITE 或 ZONE" />
       <NativeSelect aria-label="筛选同步状态" value={status} onChange={event => setStatus(event.target.value)}><NativeSelectOptGroup label="同步状态"><NativeSelectOption value="all">全部状态</NativeSelectOption>{Object.entries(syncLabels).map(([key,label])=><NativeSelectOption key={key} value={key}>{label}</NativeSelectOption>)}</NativeSelectOptGroup></NativeSelect>
@@ -116,8 +115,8 @@ export function PdmsDialog({ project, onClose, onDone }: { project:Project; onCl
       <div className="pdms-sync-summary" aria-live="polite">
         {hasFilter ? <p>筛出 {filtered.length}/{rows.length} 个对象。节点按当前筛选结果勾选。</p> : <p>{rows.length} 个原生 PIPE 对象</p>}
         {progress ? <><Progress aria-label="PDMS 同步进度" value={Math.floor(progress.done / progress.total * 100)} />
-          <p>已处理 {progress.done}/{progress.total} · 成功 {progress.success}{progress.partial ? ` · 部分出图 ${progress.partial}` : ''} · 失败 {progress.failed}</p></>
-          : syncing ? <p>正在同步，可展开节点查看进度。</p> : outcome ? <p>本次成功 {outcome.success} 个，{outcome.partial ? `部分出图 ${outcome.partial} 个，` : ''}失败 {outcome.failed} 个。</p> : null}
+          <p>已处理 {progress.done}/{progress.total} · 成功 {progress.success} · 失败 {progress.failed}</p></>
+          : syncing ? <p>正在同步，可展开节点查看进度。</p> : outcome ? <p>本次成功 {outcome.success} 个，失败 {outcome.failed} 个。</p> : null}
         {hiddenSelected > 0 ? <p>{hiddenSelected} 个已选对象在筛选范围外。</p> : null}
       </div>
       {selected.size ? <Button size="sm" variant="ghost" disabled={syncing} onClick={() => setSelected(new Set())}>清空勾选</Button> : null}

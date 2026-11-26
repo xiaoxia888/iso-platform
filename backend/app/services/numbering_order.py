@@ -19,7 +19,7 @@ def main_first_order(model, welds, default_order, *, bypass_only=False, branch_f
     overrides = {}
     taps = [part.segments[0][1] for part in model.components if part.branch_ports]
     for row in welds:
-        at[point_key(row['xyz_mm'], 1)].append(row)
+        at[point_key(row.get('topology_port_mm', row['xyz_mm']), 1)].append(row)
 
     # At a zero-length wall fitting P3 can coincide with the mother tube.
     # The offline record interval identifies which incident components leave

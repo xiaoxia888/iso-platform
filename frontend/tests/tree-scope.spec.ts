@@ -55,7 +55,7 @@ test('tree scopes run across batches, subset selection stays visible, and export
   await page.getByRole('dialog').getByRole('button',{name:'完成',exact:true}).click()
   await expect(page.getByRole('button',{name:'生成图纸',exact:true})).toBeEnabled()
   await page.getByRole('button',{name:'导出',exact:true}).click()
-  const download=page.waitForEvent('download');await page.getByRole('menuitem',{name:'焊口表',exact:true}).click()
+  const download=page.waitForEvent('download');await page.getByRole('menuitem',{name:'焊口表（CSV）',exact:true}).click()
   const output=await download;const csv=await fs.readFile((await output.path())!,'utf8')
   expect(csv).toContain('SCOPE-A');expect(csv).toContain('SCOPE-C');expect(csv).not.toContain('SCOPE-B')
   await page.getByRole('button',{name:`ZONE ${z1.name}`,exact:true}).click()

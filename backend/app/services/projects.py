@@ -11,6 +11,7 @@ from app.services.profiles import DrawingProfiles,DrawingProfileInput,OPTION_FIE
 from app.services.profile_migration import migrate_profiles
 from app.services.storage import timestamp
 from app.services.paging import entity_page
+from app.services.pipelines import WHOLE_PIPELINE_TASK, whole_pipeline_filter
 
 
 class PdmsSource(BaseModel):
@@ -78,7 +79,11 @@ class Projects:
         if ids:
             marker=','.join('?' for _ in ids)
             with self.store.connection() as db:
-                for key,source,extra in [('jobs','jobs',''),('tasks','entities',"kind='drawing-task' AND json_extract(payload,'$.deleted_at') IS NULL AND "),('sites','entities',"kind='drawing-site' AND "),('zones','entities',"kind='drawing-zone' AND ")]:
+                categories = [('jobs', 'jobs', f'{whole_pipeline_filter()} AND '),
+                              ('tasks', 'entities', f"kind='drawing-task' AND json_extract(payload,'$.deleted_at') IS NULL AND {WHOLE_PIPELINE_TASK} AND "),
+                              ('sites', 'entities', "kind='drawing-site' AND "),
+                              ('zones', 'entities', "kind='drawing-zone' AND ")]
+                for key,source,extra in categories:
                     query="SELECT json_extract(payload,'$.project_id') AS project_id,COUNT(*) AS count FROM "+source+' WHERE '+extra+"json_extract(payload,'$.project_id') IN ("+marker+') GROUP BY project_id'
                     maps[key]={r['project_id']:r['count'] for r in db.execute(query,ids)}
         result['items']=[dict(self.present(r,profiles),job_count=maps['jobs'].get(r['id'],0),task_count=maps['tasks'].get(r['id'],0),site_count=maps['sites'].get(r['id'],0),zone_count=maps['zones'].get(r['id'],0)) for r in result['items']]

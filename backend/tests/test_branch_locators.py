@@ -26,7 +26,63 @@ def branch_source():
     return b'\n'.join(rows)+b'\n'
 
 
+def branched_elbow_source():
+    center = (4600, 0, 0)
+    branch = (4600, 0, 35)
+    guide = geometry(100, branch, (4600, 0, -1000), material=999, skey='2')
+    return idf([
+        geometry(70, (4500, 0, 0), center, material=1, skey='ETBW'), text(-39, 'BRANCHED-ELBOW'),
+        geometry(71, center, branch, bore=0, skey='ELBC'),
+        guide.replace(',       0 ,', ', 1100000 ,'),
+        geometry(120, branch, branch, bore=0, skey='WW'),
+        geometry(100, branch, (4600, 0, -215), bore=16, material=1), text(-39, 'INSERT-TUBE'),
+        geometry(72, center, (4600, 100, 0), skey='ELBW'),
+        geometry(100, (4600, 100, 0), (4600, 600, 0), material=1), text(-39, 'OUTLET-TUBE'),
+    ])
+
+
 class BranchLocatorTests(unittest.TestCase):
+    def test_branched_elbow_main_welds_use_their_tubes_and_insert_weld_uses_its_record(self):
+        source = branched_elbow_source()
+        model = parse_idf(source)
+        elbow = next(part for part in model.components if part.skey == 'ETBW')
+        self.assertEqual(elbow.run_ports, [(4500, 0, 0), (4600, 100, 0)])
+        self.assertEqual(elbow.branch_ports, [(4600, 0, 35)])
+        self.assertFalse(any(part.material == 999 for part in model.components))
+        rows, _ = build_welds(model, WeldRules())
+        parts = {part.id: part for part in model.components}
+        transfer, audit = prepare_e3d(source, model, rows, ensure_weld_locators=True)
+        prepared = parse_idf(transfer)
+        for point, reference in ((elbow.run_ports[0], 'LSTU_1/1'), (elbow.run_ports[1], 'OUTLET-TUBE')):
+            weld, = [row for row in rows if row['xyz_mm'] == list(point)]
+            owner = audit['weld_locator_owners'][weld['weld_id']]
+            self.assertEqual((owner['kind'], owner['reference']), ('pipe', reference))
+            self.assertEqual(prepared.locators[audit['weld_references'][weld['weld_id']]], point)
+        insert, = [row for row in rows if row['xyz_mm'] == list(elbow.branch_ports[0])]
+        self.assertEqual(insert['source'], 'explicit')
+        self.assertEqual({parts[key].reference for key in insert['component_ids'] if parts[key].kind == 'pipe'}, {'INSERT-TUBE'})
+        self.assertEqual(audit['weld_locator_owners'][insert['weld_id']]['kind'], 'weld')
+        self.assertTrue(any(record.material == 999 and record.flags == '1100000' for record in prepared.records))
+
+    def test_saved_branched_elbow_center_locators_refresh_when_drawing(self):
+        from app.services.jobs import Jobs
+        with TemporaryDirectory() as directory:
+            jobs = Jobs(Path(directory), start_worker=False)
+            self.addCleanup(jobs.close)
+            source = branched_elbow_source()
+            job = jobs.create('restore', [('TEST.idf', source)])
+            elbow = next(part for part in parse_idf(source).components if part.skey == 'ETBW')
+            row = next(row for row in job['welds'] if row['xyz_mm'] == [4500, 0, 0])
+            audit = {'weld_locator_protocol': 'port-context-v3',
+                     'weld_locator_owners': {row['weld_id']: {'component_id': elbow.id}}}
+            job.update(bundle_dir=directory, engine_audit=audit)
+            self.assertTrue(jobs.needs_native(job))
+            row['location_status'] = 'manual'
+            self.assertFalse(jobs.needs_native(job))
+            row['location_status'] = 'unresolved'
+            audit['weld_locator_protocol'] = WELD_LOCATOR_PROTOCOL
+            self.assertFalse(jobs.needs_native(job))
+
     def test_main_outlet_locator_follows_the_return_record_before_any_pipe_annotations(self):
         for kind, codes in [('tee', (45, 46, 47)), ('cross', (50, 51, 53))]:
             with self.subTest(kind=kind):

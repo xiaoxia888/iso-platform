@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from itertools import combinations
 import math
 import re
 
@@ -8,7 +9,8 @@ from app.domain.geometry import interpolate, point_key, segment_distance, stable
 from app.domain.models import InputError, Pipeline
 from app.domain.rules import WeldRules, display_number
 from app.domain.branches import is_wall_branch, WALL_KINDS
-from app.domain.connections import ConnectionResolver, SUPPORT_KEYS, reference_connection
+from app.domain.connections import (ConnectionResolver, END_KIND, EXPLICIT_PORT_TOLERANCE_MM, SUPPORT_KEYS,
+                                    facing_ports, free_port, reference_connection)
 from app.services.numbering import renumber_welds
 from app.services.numbering_order import START_REVIEW, main_first_order
 from app.services.classification import PendingClassifier, WeldClassifier
@@ -43,6 +45,63 @@ def is_weldable(component):
     if component.kind == 'flange':
         return component.skey not in {'FLBL', 'FLSE', 'FLRG'}
     return True
+
+
+def unattached_explicit_welds(model):
+    """Find source weld records with no physical owner under the normal tolerance."""
+    markers = [part for part in model.components if part.kind == 'weld' and part.ports
+               and part.idf_flags not in {'1100000', '1200000'} and part.skey.upper() in END_KIND]
+    if not markers:
+        return []
+    ports = [point for part in model.components if is_weldable(part) for point in part.ports]
+    return [marker for marker in markers if not any(math.dist(marker.ports[0], point) < .15 for point in ports)]
+
+
+def has_explicit_weld_at(model, point):
+    return any(part.kind == 'weld' and any(math.dist(port, point) < .15 for port in part.ports)
+               for part in model.components)
+
+
+def local_explicit_owners(model, resolver, previous):
+    cross_line = {boundary['component_id'] for boundary in model.boundaries}
+    markers = unattached_explicit_welds(model)
+    if not markers:
+        return {}
+    edited = {point_key(row['xyz_mm'], 1) for row in previous
+              if row.get('source') != 'explicit' and (row.get('number_source') in {'manual', 'imported'}
+                  or row.get('classification_source') in {'manual', 'external'} or row.get('location_status') == 'manual')}
+    ports = [(part, point) for part in model.components if is_weldable(part) for point in part.ports]
+    matches = {}
+    for marker in markers:
+        kind = END_KIND[marker.skey.upper()]
+        candidates = []
+        for part, point in ports:
+            if math.dist(marker.ports[0], point) > EXPLICIT_PORT_TOLERANCE_MM or point_key(point, 1) in edited:
+                continue
+            port = resolver.port(part, point)
+            if (resolver.matches_explicit_port(part, point, port, marker, model.bore_unit)
+                    and not has_explicit_weld_at(model, point)):
+                candidates.append((part, tuple(point), dict(port, xyz_mm=list(point))))
+        if marker.id in cross_line:
+            if len(candidates) == 1:
+                part, point, _ = candidates[0]
+                if free_port(model, part, point):
+                    matches[marker.id] = tuple(candidates)
+            continue
+        pairs = []
+        for (first, a, first_port), (second, b, second_port) in combinations(candidates, 2):
+            if (first.id == second.id or math.dist(a, b) > EXPLICIT_PORT_TOLERANCE_MM
+                    or not facing_ports(first, a, second, b)
+                    or kind not in {END_KIND.get(first_port['end_type']), END_KIND.get(second_port['end_type'])}):
+                continue
+            if any(other.id not in {first.id, second.id} and (math.dist(point, a) < .15 or math.dist(point, b) < .15)
+                   for other, point in ports):
+                continue
+            pairs.append(((first, a, first_port), (second, b, second_port)))
+        if len(pairs) == 1:
+            matches[marker.id] = pairs[0]
+    claims = Counter((part.id, point) for owners in matches.values() for part, point, _ in owners)
+    return {key: pair for key, pair in matches.items() if all(claims[part.id, point] == 1 for part, point, _ in pair)}
 
 
 def continuous_stock(a, side_a, b, side_b):
@@ -139,7 +198,7 @@ def topology_order(model: Pipeline, welds: list[dict], *, start_weld_id=None, fo
     graph = defaultdict(list)
     at = defaultdict(list)
     for weld in welds:
-        at[point_key(weld['xyz_mm'], 1)].append(weld)
+        at[point_key(weld.get('topology_port_mm', weld['xyz_mm']), 1)].append(weld)
     for component in model.components:
         if component.kind in EXCLUDED or not component.ports:
             continue
@@ -270,6 +329,12 @@ def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: Weld
         if component.kind == 'weld' and component.ports:
             explicit_at[point_key(component.ports[0],1)].append(component)
     consumed_explicit = set()
+    local_owners = local_explicit_owners(model, connection_resolver, previous)
+    merged_nodes = set()
+
+    def attach_explicit(row, marker, port_point, ports):
+        row.update(source_line=marker.line, bore_raw=marker.bore, topology_port_mm=list(port_point))
+        row['connection_ports'] = [connection_resolver.port(marker, marker.ports[0]), *ports]
 
     def add_boundary(boundary, *, planned=False):
         component = by_id.get(boundary['component_id'])
@@ -288,11 +353,19 @@ def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: Weld
             return
         key = point_key(point,1)
         explicit = explicit_at.get(key, []) if planned else []
+        marker_id = boundary.get('explicit_weld_component_id')
+        if marker_id:
+            explicit = [marker for marker in explicit if marker.id == marker_id]
+            if not explicit:
+                return
         row = add(point, [component, *explicit], 'explicit' if explicit else 'boundary', boundary.get('kind'))
         if row is None:
             return
         if explicit:
             consumed_explicit.add(key)
+        if marker_id:
+            port = boundary['port']
+            attach_explicit(row, explicit[0], port['xyz_mm'], [port])
         row['other_pipeline'] = boundary['other_pipeline']
         row['connection_role'] = 'pipeline-end'
         row['boundary_evidence'] = {key:value for key,value in boundary.items() if key not in {'component_id','xyz_mm'}}
@@ -319,6 +392,14 @@ def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: Weld
         if key in consumed_explicit:
             continue
         point = explicit[0].ports[0]
+        if len(explicit) == 1 and (located := local_owners.get(explicit[0].id)):
+            marker, = explicit
+            parts, points, ports = zip(*located)
+            row = add(point, [*parts, marker], 'explicit', END_KIND[marker.skey.upper()])
+            attach_explicit(row, marker, points[0], ports)
+            if len(points) == 2 and point_key(points[0], 1) == point_key(points[1], 1):
+                merged_nodes.add((point_key(points[0], 1), frozenset(part.id for part in parts)))
+            continue
         components=nodes.get(key,[])
         attachments=wall_owners(components,point)
         owners=[c for c in components if c not in attachments]
@@ -343,6 +424,8 @@ def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: Weld
         if attachments and all(component.kind=='pipe' for component in eligible):
             continue  # IDF splits host geometry at an attachment, not a seam.
         point = next(point for point in eligible[0].ports if point_key(point, 1) == key)
+        if merged_nodes and (key, frozenset(c.id for c in eligible)) in merged_nodes:
+            continue
         entry = add(point, eligible, 'connection')
         if entry is None:
             continue

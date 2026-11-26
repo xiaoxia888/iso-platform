@@ -6,6 +6,7 @@ import uuid
 from app.domain.models import ConflictError, InputError
 from app.services.jobs import BUSY
 from app.services.paging import entity_page
+from app.services.pipelines import WHOLE_PIPELINE_TASK
 from app.services.storage import timestamp
 from app.services.task_exports import export_task, result_versions
 from app.services.task_inputs import TaskInputs, remove_owned_directory
@@ -67,27 +68,25 @@ class DrawingTasks:
         with self.store.lock:
             return self._create_staged(key,inputs,project_id,title,zone_id,source_origin=source_origin, on_locating=on_locating)
 
-    def create_native(self, drawings, project_id, zone_id, *, title='', replaces=(), source_error='', on_locating=None):
+    def create_native(self, files, origin, project_id, zone_id, *, replaces=(), on_locating=None):
+        if origin.get('branch'):
+            raise InputError('同步需要整条管线的原生 IDF 和配套图页。')
         key, inputs = self.inputs('paired')
-        plans = []
         try:
-            for index, (files, origin) in enumerate(drawings, 1):
-                start = len(inputs.files)
-                for name, data in files:
-                    inputs.add_bytes(f'{index:04d}/{name}' if origin.get('branch') else name, data)
-                # PDMS supplied each set together. An external reference in a
-                # HIT file must never make it match a different branch's IDF.
-                plan, = inputs.groups(inputs.files[start:])
-                plans.append(dict(plan, source_origin=origin))
+            for name, data in files:
+                inputs.add_bytes(name, data)
+            plans = inputs.groups()
+            if len(plans) != 1:
+                raise InputError('每次同步需要一份整条管线的 IDF。')
             with self.store.lock:
-                return self._create_staged(key, inputs, project_id, title, zone_id, plans=plans, replaces=replaces,
-                                           source_error=source_error, on_locating=on_locating)
+                return self._create_staged(key, inputs, project_id, zone_id=zone_id, source_origin=origin,
+                                           plans=plans, replaces=replaces, on_locating=on_locating)
         except Exception:
             remove_owned_directory(inputs.directory.parent, self.store.root/'tasks')
             raise
 
     def _create_staged(self, key, inputs, project_id=None, title='',zone_id=None, *, source_origin=None, on_locating=None,
-                       plans=None, replaces=(), source_error=''):
+                       plans=None, replaces=()):
         project = self.jobs.projects.get(project_id or 'default')
         if not project['enabled']:raise InputError('项目已停用。')
         from app.services.drawing_tree import DrawingTree
@@ -104,12 +103,10 @@ class DrawingTasks:
                 job_id = key if len(plans)==1 else uuid.uuid4().hex
                 staged_ids.append(job_id)
                 draft = stage_pipeline(self.jobs, inputs, plan, project['id'], key, job_id, hierarchy)
-                origin = plan.get('source_origin', source_origin)
-                if origin:
-                    path = f'PDMS {origin["project"]} {origin["mdb"]} {origin["name"]}'
-                    if branch := origin.get('branch'):
-                        path += f' · {branch["name"]}'
-                    draft.job.update(source_origin=origin, source_path=path, source_warnings=origin['bundle']['warnings'])
+                if source_origin:
+                    path = f'PDMS {source_origin["project"]} {source_origin["mdb"]} {source_origin["name"]}'
+                    draft.job.update(source_origin=source_origin, source_path=path,
+                                     source_warnings=source_origin['bundle']['warnings'])
                 drafts.append(draft)
             if replaces:
                 drafts[0].replaces = tuple(dict.fromkeys((*drafts[0].replaces, *replaces)))
@@ -117,9 +114,6 @@ class DrawingTasks:
             task = {'id':key,'title':title,'created_at':timestamp(),'revision':1,'state':'idle',
                     'project_id':project['id'],'project_name':project['name'],'mode':inputs.mode,
                     'result':None,'artifacts':[],'error':''}
-            origin = plans[0].get('source_origin') or {}
-            if origin.get('branch_count'):
-                task.update(native_branch_count=origin['branch_count'], source_error=source_error)
             manifest = [{'path':str(source.relative),'size':source.size,'sha256':source.sha256} for source in inputs.files]
             (inputs.directory.parent/'inputs.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
             publish_import(self.store, task, created, neighbours, drafts)
@@ -136,6 +130,7 @@ class DrawingTasks:
 
     def page(self, search='', project_id='', status='active', page=1, limit=10):
         condition = "json_extract(payload,'$.deleted_at') IS "+('NOT NULL' if status=='deleted' else 'NULL')
+        condition += ' AND ' + WHOLE_PIPELINE_TASK
         values = []
         if project_id:
             condition += " AND json_extract(payload,'$.project_id')=?"

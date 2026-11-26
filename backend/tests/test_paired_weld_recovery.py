@@ -6,13 +6,25 @@ from unittest.mock import patch
 
 from app.domain.models import Hit, Pipeline, Plot, Sheet
 from app.parsers.plt import parse_plt
-from app.services.paired_weld_recovery import METHOD, REASONS, verified_replay
+from app.services.paired_weld_recovery import METHOD, REASONS, apply_recovery, verified_replay
 from tests.fixtures import geometry, idf
 from tests.test_native_joint_ports import filled_dot, sheet_for
 from tests import test_workspace_scope
 
 
 class ReplayEvidenceTests(TestCase):
+    def test_verified_explicit_weld_position_survives_adding_its_owners(self):
+        original = {'page': 2, 'x_mm': 30, 'y_mm': 40, 'method': METHOD}
+        job = {'mode': 'paired', 'inputs': [], 'weld_location_recovery': {
+            'inputs': [], 'welds': {'W': {'source': ['bw', 'explicit', [0, 0, 0], ['marker']], 'location': original}},
+        }}
+        row = {'weld_id': 'W', 'source': 'explicit', 'kind': 'bw', 'xyz_mm': [0, 0, 0],
+               'component_ids': ['marker', 'flange'], 'topology_port_mm': [0, .59, 0],
+               'connection_ports': [{'component_id': 'marker', 'source': 'idf-explicit-weld'}],
+               'location': {'page': 2, 'x_mm': 29, 'y_mm': 40, 'method': 'fallback'}}
+        apply_recovery(job, [row])
+        self.assertEqual(row['location'], original)
+
     def test_replay_requires_original_sheet_geometry_and_unique_ownership(self):
         paths = [[(29.5, 40), (30.5, 40)], [(30, 39.5), (30, 40.5)], [(29.9, 39.9), (30.3, 40.2)]]
         plot = Plot(100, 100, paths, [(a, b) for a, b in paths], 0)
@@ -187,3 +199,25 @@ class AutomaticRecoveryTests(TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(job['summary']['located'], 1)
         self.assertEqual(job['status'], 'ready')
+
+    def test_draw_retries_cached_conflict_after_locator_changes(self):
+        job, _ = self.paired('CONFLICT', shifted=True)
+        self.service.number_welds_batch([job['id']])
+        pending = next(row for row in job['welds'] if not row['location'])
+
+        def old_conflict(saved):
+            recovery = saved['weld_location_recovery']
+            recovery['layout_protocol'] = 2
+            recovery['welds'][pending['weld_id']]['reason'] = REASONS['conflict']
+
+        self.service.store.mutate(job['id'], old_conflict)
+        ref = 'WELD_' + pending['weld_id']
+        plot = parse_plt(self.paired_files('CONFLICT')[1][1])
+        sheet = Sheet(1, 'CONFLICT', plot, [Hit('1/1', '', (20, 30)), Hit(ref, '', (30, 40))])
+        with (patch('app.services.paired_weld_recovery.validate_install'),
+              patch('app.services.paired_weld_recovery.replay_settings', return_value={}),
+              patch.object(self.service.settings, 'password', return_value='test'),
+              patch('app.services.paired_weld_recovery.restore_idf', return_value=([sheet], {'weld_references': {pending['weld_id']: ref}})) as engine):
+            self.service.execute(job['id'], 'draw')
+        engine.assert_called_once()
+        self.assertEqual(self.service.store.get(job['id'])['result']['annotated'], 2)

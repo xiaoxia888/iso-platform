@@ -5,9 +5,7 @@ from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 from app.engines.source import model_macro, pipeline_inventory
-from app.engines.native_bundle import (
-    DISCONNECTED_BRANCH, collect_bundle, export_batch_macro, export_log_sections, export_macro,
-)
+from app.engines.native_bundle import collect_bundle, export_batch_macro, export_log_sections, export_macro
 from app.engines.batch import append_engine_messages, run_batch
 from app.engines.diagnostics import pdms_error, read_engine_log
 from app.engines.iso_options import isolated_options, project_option_files, read_option_file
@@ -104,11 +102,10 @@ def selected_options(service, project, values):
     return install, str(path), read_option_file(path)
 
 
-def export_group(service, project, values, install, base, options, group, *, branch=False):
+def export_group(service, project, values, install, base, options, group):
     targets = []
     for index, row in enumerate(group):
-        folder = 'branch' if branch else 'pipe'
-        directory = base/f'{folder}-{index}' if len(group) > 1 else base
+        directory = base/f'pipe-{index}' if len(group) > 1 else base
         if directory != base:
             directory.mkdir()
         targets.append((row, directory))
@@ -116,7 +113,7 @@ def export_group(service, project, values, install, base, options, group, *, bra
     sections, batch_error = {}, None
     if len(targets) > 1:
         macro = base/'export.mac'
-        macro.write_text(export_batch_macro(options, targets, branch=branch), encoding='gb18030')
+        macro.write_text(export_batch_macro(options, targets), encoding='gb18030')
         try:
             run(service, project, values, install, 'IsoDraft', macro, base)
         except InputError as error:
@@ -133,36 +130,19 @@ def export_group(service, project, values, install, base, options, group, *, bra
                 log = base/'engine.log'
                 if log.is_file():
                     (directory/'engine.log').write_bytes(log.read_bytes())
-                yield row, directory, None, batch_error, False
+                yield row, directory, None, batch_error
                 continue
             else:
                 # If a native error interrupted the batch, run unreached targets individually.
                 macro = directory/'export.mac'
-                macro.write_text(export_macro(row['name'], options, directory, reference=row['ref'], branch=branch),
+                macro.write_text(export_macro(row['name'], options, directory, reference=row['ref']),
                                  encoding='gb18030')
                 run(service, project, values, install, 'IsoDraft', macro, directory)
             drawing = collect_bundle(directory, row['name'])
         except InputError as error:
-            yield row, directory, None, error, bool(DISCONNECTED_BRANCH.search(read_engine_log(directory)))
+            yield row, directory, None, error
         else:
-            yield row, directory, drawing, None, False
-
-
-def export_branches(service, project, values, install, directory, options, branches):
-    drawings, failures = [], []
-    for start in range(0, len(branches), EXPORT_BATCH_SIZE):
-        base = directory/f'branches-{start}'
-        base.mkdir()
-        for branch, work, drawing, error, _ in export_group(
-                service, project, values, install, base, options, branches[start:start+EXPORT_BATCH_SIZE], branch=True):
-            with (directory/'engine.log').open('a', encoding='utf-8') as log:
-                log.write(f'\n--- DETAIL BRANCH {branch["name"]} ---\n')
-                log.write(read_engine_log(work) or str(error or ''))
-            if error:
-                failures.append(f'{branch["name"]} · {error}')
-            else:
-                drawings.append((branch, *drawing))
-    return drawings, '\n\n'.join(failures)
+            yield row, directory, drawing, None
 
 
 def export_native(service, project, values, install, state, rows, options_data):
@@ -174,19 +154,10 @@ def export_native(service, project, values, install, state, rows, options_data):
             options.write_bytes(options_data)
             for row in group:
                 state.update(row, phase='exporting')
-            for row, directory, drawing, error, disconnected in export_group(
+            for row, directory, drawing, error in export_group(
                     service, project, values, install, base, options, group):
-                drawings, branch_errors = [], ''
-                try:
-                    if drawing:
-                        drawings = [(None, *drawing)]
-                    elif disconnected and row.get('branches'):
-                        state.update(row, phase='branches')
-                        drawings, branch_errors = export_branches(
-                            service, project, values, install, directory, options, row['branches'])
-                finally:
-                    state.save_log(row['ref'], directory)
-                yield row, drawings, branch_errors, error
+                state.save_log(row['ref'], directory)
+                yield row, drawing, error
 
 
 def pull(service, tasks, project, refs):
@@ -213,34 +184,25 @@ def pull(service, tasks, project, refs):
         state.begin(rows)
     imported, failed = [], []
     try:
-        for row, drawings, branch_errors, failure in export_native(service, project, values, install, state, rows, run_options):
+        for row, drawing, failure in export_native(service, project, values, install, state, rows, run_options):
             try:
-                if not drawings:
-                    if branch_errors:
-                        raise InputError(f'{failure}\n\n逐支路出图失败\n{branch_errors}')
+                if failure is not None:
                     raise failure
+                files, bundle = drawing
                 state.update(row, phase='importing')
                 site = node(tree, 'site', row['site'], project_id=project['id'])
                 zone = node(tree, 'zone', row['zone'], site_id=site['id'])
                 origin = {'kind': 'pdms', 'project': values['project'], 'mdb': values['mdb'],
                           **{key: value for key, value in row.items() if key != 'branches'},
                           'user': values['user'], 'format': 'idf+plt+hit', 'exported_at': timestamp(),
-                          'options_file': options_file, 'options_sha256': options_hash}
-                records = []
-                for branch, files, bundle in drawings:
-                    drawing_origin = dict(origin, bundle=bundle)
-                    if branch:
-                        drawing_origin.update(branch=branch, branch_count=len(row['branches']))
-                    records.append((files, drawing_origin))
+                          'options_file': options_file, 'options_sha256': options_hash, 'bundle': bundle}
                 with service.store.lock:
-                    replaces = state.replaced_jobs(row['ref'], zone['id'], records, branch_errors)
-                    task = tasks.create_native(records, project['id'], zone['id'],
-                                               title=row['name'].lstrip('/')[:100] if failure else '',
-                                               replaces=replaces, source_error=branch_errors,
+                    replaces = state.replaced_jobs(row['ref'], zone['id'])
+                    task = tasks.create_native(files, origin, project['id'], zone['id'], replaces=replaces,
                                                on_locating=lambda *_: state.update(row, phase='locating'))
-                imported.extend(task['pipelines'])
-                state.update(row, status='partial' if branch_errors else 'synced', phase='', error=branch_errors,
-                             finished_at=timestamp())
+                item, = task['pipelines']
+                imported.append(dict(item, task_id=task['id'], project_id=project['id']))
+                state.update(row, status='synced', phase='', error='', finished_at=timestamp())
             except (InputError, ConflictError) as error:
                 failed.append(dict({key: value for key, value in row.items() if key != 'branches'}, error=str(error)))
                 state.update(row, status='failed', phase='', error=str(error), finished_at=timestamp())

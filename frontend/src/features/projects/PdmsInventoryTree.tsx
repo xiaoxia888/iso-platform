@@ -52,7 +52,6 @@ function FolderRow({ node, level, expanded, onToggle, ...selection }: Selection 
   const Arrow = expanded ? ChevronDown : ChevronRight
   const Icon = expanded ? FolderOpen : Folder
   const failures = node.objects.filter(object => object.sync?.status === 'failed').length
-  const partial = node.objects.filter(object => object.sync?.status === 'partial').length
   const uses = new Set(node.objects.map(object => object.discipline || 'unknown'))
   const knownUses = [...uses].filter(usage => usage !== 'unknown')
   const zoneDiscipline = node.objects[0]?.zone_discipline
@@ -69,7 +68,7 @@ function FolderRow({ node, level, expanded, onToggle, ...selection }: Selection 
       </Button>
     </TableCell>
     <TableCell>{level === 'ZONE' && usage ? <Badge variant="outline">{disciplineLabels[usage]}</Badge> : null}</TableCell>
-    <TableCell><span className="pdms-tree-count">{node.objects.length} 个对象</span>{failures ? <Badge variant="destructive">{failures} 个失败</Badge> : null}{partial ? <Badge variant="warning">{partial} 个部分出图</Badge> : null}</TableCell>
+    <TableCell><span className="pdms-tree-count">{node.objects.length} 个对象</span>{failures ? <Badge variant="destructive">{failures} 个失败</Badge> : null}</TableCell>
   </TableRow>
 }
 

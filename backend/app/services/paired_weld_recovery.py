@@ -19,7 +19,7 @@ from app.services.port_matching import compatible_symbol
 
 
 METHOD = 'verified-replay-HIT'
-LAYOUT_PROTOCOL = 2
+LAYOUT_PROTOCOL = 3
 logger = logging.getLogger(__name__)
 REASONS = {
     'layout': '重放图页与原图定位引用不一致，无法沿用重放坐标。',
@@ -195,7 +195,23 @@ def apply_recovery(job, welds):
     proposed = []
     for row in welds:
         entry = recovery['welds'].get(row['weld_id'])
-        if row.get('location') or not entry or entry['source'] != weld_signature(row):
+        if not entry:
+            continue
+        signature = weld_signature(row)
+        keep_verified = False
+        if (row['source'] == 'explicit' and row.get('topology_port_mm')
+                and (entry.get('location') or {}).get('method') == METHOD):
+            marker = next((port['component_id'] for port in row['connection_ports']
+                           if port['source'] == 'idf-explicit-weld'), None)
+            # Only the owners changed. The source weld and the verified sheet
+            # are the same, so prefer the replay over a new inferred point.
+            keep_verified = entry['source'] == signature or (
+                marker is not None and entry['source'] == [*signature[:3], [marker]])
+        if entry['source'] != signature and not keep_verified:
+            continue
+        current = row.get('location')
+        if current and (not keep_verified or row.get('location_status') == 'manual'
+                        or current.get('method') in {'native-weld-point-HIT', 'explicit-IDF-weld-HIT'}):
             continue
         if location := entry.get('location'):
             proposed.append((row, location))
@@ -244,7 +260,7 @@ def recover_pipeline(service, job, on_start=None):
     saved = job.get('weld_location_recovery') or {}
     evidence = saved['welds'].copy() if saved.get('inputs') == signature else {}
     if saved.get('layout_protocol') != LAYOUT_PROTOCOL:
-        retry_reasons = {REASONS['layout'], REASONS['geometry']}
+        retry_reasons = {REASONS['layout'], REASONS['geometry'], REASONS['conflict']}
         evidence = {key: entry for key, entry in evidence.items() if entry.get('reason') not in retry_reasons}
 
     cuts = {row['weld_id'] for row in pipe_cut_rows(job['welds'])}

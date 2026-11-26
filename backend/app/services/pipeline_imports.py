@@ -7,7 +7,7 @@ import logging
 
 from app.domain.models import InputError, Pipeline
 from app.services.end_welds import apply_end_plan, build_end_plans, can_pair_zones, end_plan_state, named, pipeline_context
-from app.services.pipelines import cleanup_retired, duplicates, inherit, require_retirable, retire_records
+from app.services.pipelines import cleanup_retired, duplicates, inherit, require_retirable, retire_records, whole_pipeline_filter
 from app.services.storage import timestamp
 
 
@@ -22,7 +22,8 @@ class ImportDraft:
 
 
 def stage_pipeline(service, inputs, plan, project_id, task_id, job_id, hierarchy):
-    previous = duplicates(service.store, project_id, plan['pipeline'], hierarchy.get('zone_id'))
+    previous = duplicates(service.store, project_id, plan['pipeline'], hierarchy.get('zone_id'),
+                          include_native_branches=True)
     replaces = tuple(row['id'] for row in previous)
     require_retirable(service.store, replaces)
     job, model = service.prepare_import(
@@ -31,8 +32,9 @@ def stage_pipeline(service, inputs, plan, project_id, task_id, job_id, hierarchy
         source_path=str(plan['source'].relative), hierarchy=hierarchy,
     )
     job['source_files'] = plan['source_files']
-    if previous:
-        inherit(job, previous[-1])
+    same_name = next((row for row in reversed(previous) if row['name'].casefold() == model.name.casefold()), None)
+    if same_name:
+        inherit(job, same_name)
     return ImportDraft(job, model, replaces)
 
 
@@ -42,13 +44,14 @@ def targets(model):
 
 def pipeline_references(store, project_id):
     with store.connection() as database:
-        return database.execute("""
+        return database.execute(f"""
             SELECT j.id, json_extract(j.payload,'$.name') name,
                    json_extract(j.payload,'$.zone_id') zone_id,
                    json_extract(j.payload,'$.end_targets') targets
             FROM jobs j LEFT JOIN entities t
               ON t.kind='drawing-task' AND t.id=json_extract(j.payload,'$.task_id')
             WHERE json_extract(j.payload,'$.project_id')=? AND json_extract(t.payload,'$.deleted_at') IS NULL
+              AND {whole_pipeline_filter('j.payload')}
         """, (project_id,)).fetchall()
 
 

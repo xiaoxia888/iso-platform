@@ -16,16 +16,17 @@ export function JobChecks({job,project,open,disabled,onOpenChange,onWelds,onLog,
   const missing=awaiting?0:job.welds.filter(row=>['unresolved','ambiguous'].includes(row.location_status)).length
   const paired=job.mode==='paired'&&Boolean(job.paired_input?.may_be_incomplete||job.paired_input?.geometry_alignment?.suspect)
   const ends=job.end_weld_report
+  const supplements=job.welds.filter(row=>row.cross_line_supplement).length
   const endIssues=ends?.issues ?? [], endNotes=ends?.notes ?? []
   const annotations=Math.max(0,(job.annotation_summary?.warnings ?? 0)-endIssues.length)
-  const visible=Boolean(ends?.added||ends?.suppressed||endIssues.length||endNotes.length||pendingNumber||prefab||missing||paired||job.error||job.table_errors?.length||job.location_update_required||job.warnings.length||annotations)
+  const visible=Boolean(supplements||ends?.suppressed||endIssues.length||endNotes.length||pendingNumber||prefab||missing||paired||job.error||job.table_errors?.length||job.location_update_required||job.warnings.length||annotations)
   const navigate=(action:()=>void)=>{onOpenChange(false);action()}
   return <>
     {visible?<div className="job-check-summary" aria-label="管线提示摘要">
       <div className="job-check-statuses">
         <span>{awaiting?'待准备底图':`已定位 ${job.summary.located}/${job.welds.length}`}</span>
         {pendingNumber?<Badge variant="outline" title="点击焊口编号，按出图配置统一编号">待编号 {pendingNumber}</Badge>:null}
-        {ends?.added?<Badge variant="outline">跨线口 {ends.added}</Badge>:null}
+        {supplements?<Badge variant="outline">跨线补焊 {supplements}</Badge>:null}
         {ends?.suppressed?<Badge variant="outline">相邻侧接口 {ends.suppressed}</Badge>:null}
         {prefab?<span aria-label="预制划分结果">S {prefab.shop} · F {prefab.field}{prefab.unknown?` · 未分类 ${prefab.unknown}`:''}</span>:null}
         {job.error?<Badge variant="destructive">运行失败</Badge>:null}

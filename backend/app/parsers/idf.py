@@ -18,6 +18,7 @@ KINDS = {55: 'reducer', 100: 'pipe', 101: 'pipe', 102: 'closure', 105: 'flange',
          107: 'flange', 110: 'gasket', 115: 'bolt', 120: 'weld', 125: 'cap',
          126: 'coupling', 127: 'union', 130: 'valve', 150: 'support'}
 CONTINUATIONS = {code for _, codes in STARTS.values() for code in codes}
+BRANCHED_LEGS = {40: (42, (41,)), 45: (47, (46,)), 50: (53, (51, 52)), 70: (72, (71,))}
 
 
 def is_reference_weld(record: Record) -> bool:
@@ -174,6 +175,9 @@ def parse_idf(data: bytes) -> Pipeline:
         first = group['records'][0]
         if is_reference_weld(first):
             continue
+        if group['kind'] == 'pipe' and first.flags == '1100000' and first.material == 999:
+            # Keep the reference tube in the transfer records for native plotting.
+            continue
         segments = [(tuple(a+b for a, b in zip(record.start, origin)),
                      tuple(a+b for a, b in zip(record.end, origin))) for record in group['records']]
         if group['kind'] in {'weld', 'support'}:
@@ -198,8 +202,8 @@ def parse_idf(data: bytes) -> Pipeline:
         # rather than their arrival order, identify the source's port roles.
         run_ports, branch_ports, branch_ranges = [], [], []
         run_return_line = None
-        if first.code in {40, 45, 50} and not group['remaining']:
-            main_code, branch_codes = {40: (42, (41,)), 45: (47, (46,)), 50: (53, (51, 52))}[first.code]
+        if first.code in BRANCHED_LEGS and not group['remaining']:
+            main_code, branch_codes = BRANCHED_LEGS[first.code]
             by_code = {record.code: segment for record, segment in zip(group['records'], segments)}
             leg_lines = {record.code: record.line for record in group['records']}
             run_ports = [segments[0][0], by_code[main_code][1]]

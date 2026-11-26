@@ -25,7 +25,7 @@ export type Weld = {
   source: 'explicit' | 'connection' | 'split' | 'boundary' | 'imported'; classification: Classification
   xyz_mm: number[]; location: Location | null; location_status: string
   review_notes: string[]; location_candidates: Location[]
-  other_pipeline?: string
+  other_pipeline?: string; cross_line_supplement: boolean
   cells: Record<string, string | number | null>
   number_source?: string
   annotation?: AnnotationObject
@@ -124,7 +124,7 @@ export type DrawingProfile = DrawingProfileDraft & {id:string;revision:number;cr
 export type ProjectDraft = {name:string;description:string;profile_id:string;pdms_source?:{project:string;mdb:string;user:string;options?:string|null;option_name?:string|null};enabled:boolean;revision?:number}
 export type Project = ProjectDraft & {id:string;revision:number;created_at:string;updated_at:string;deleted_at?:string;profile_name:string;profile_revision:number;profile_enabled:boolean;prefabrication?:PrefabricationSettings;job_count?:number;task_count?:number;site_count?:number;zone_count?:number}
 export type InstalledPdmsProject = {code:string;name:string}
-export type PdmsSync = {status:'pending'|'syncing'|'synced'|'partial'|'failed'|'incomplete';phase?:'queued'|'exporting'|'branches'|'importing'|'locating'|'';batch_id?:string|null;error?:string;attempted_at?:string;finished_at?:string;last_synced_at?:string;available?:boolean;pages?:number;branches?:number;branch_count?:number;log_available?:boolean}
+export type PdmsSync = {status:'pending'|'syncing'|'synced'|'failed'|'incomplete';phase?:'queued'|'exporting'|'importing'|'locating'|'';batch_id?:string|null;error?:string;attempted_at?:string;finished_at?:string;last_synced_at?:string;available?:boolean;pages?:number;log_available?:boolean}
 export type PdmsDiscipline = 'piping' | 'cable_tray' | 'hvac' | 'electrical' | 'mixed' | 'unknown'
 export type PdmsPipeline = { name:string;ref:string;site:string;zone:string;site_ref?:string;zone_ref?:string;zone_discipline?:PdmsDiscipline;discipline?:PdmsDiscipline;sync?:PdmsSync }
 export type PdmsPull = {items:PipelineSummary[];failed:(PdmsPipeline & {error:string})[];source_format:'idf+plt+hit';sync:Record<string,PdmsSync>}

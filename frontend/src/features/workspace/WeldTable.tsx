@@ -19,6 +19,7 @@ function matchesScope(weld: Weld, scope: string) {
   switch (scope) {
     case 'all': return true
     case 'cross-line': return isCrossLine(weld)
+    case 'cross-line-supplement': return weld.cross_line_supplement
     case 'issues': return Boolean(weld.annotation?.code)
     case 'unlocated': return ['unresolved', 'ambiguous'].includes(weld.annotation?.location_status || weld.location_status)
     case 'review': return weld.annotation?.severity === 'warning'
@@ -68,6 +69,7 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
       <NativeSelect aria-label="焊口检查范围" size="sm" value={scope} onChange={event => { setScope(event.target.value); setPage(1) }}>
         <NativeSelectOption value="all">全部焊口</NativeSelectOption>
         <NativeSelectOption value="cross-line">仅跨线口</NativeSelectOption>
+        <NativeSelectOption value="cross-line-supplement">仅跨线补焊</NativeSelectOption>
         <NativeSelectOption value="issues">仅异常</NativeSelectOption>
         <NativeSelectOption value="unlocated">未定位／有歧义</NativeSelectOption>
         <NativeSelectOption value="review">待复核</NativeSelectOption>
@@ -77,9 +79,9 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
     </div>
     <div className="weld-table-scroll weld-rows-scroll"><Table><TableHeader><TableRow>{job.weld_columns.map(label => <Fragment key={label}>
       <TableHead className={label === '焊点编号' ? 'weld-number' : undefined}>{label}</TableHead>
-      {label === '焊点编号' ? <><TableHead>跨线接口</TableHead><TableHead>标注检查</TableHead></> : null}
+      {label === '焊点编号' ? <><TableHead>相邻管线</TableHead><TableHead>标注检查</TableHead></> : null}
     </Fragment>)}<TableHead>操作</TableHead></TableRow></TableHeader>
-      <TableBody>{visibleRows.map(weld => <TableRow key={weld.weld_id} data-focused={focus?.object_id===weld.weld_id||undefined} data-cross-line={isCrossLine(weld)||undefined} title={[`${kindLabels[weld.kind]}连接（${weld.kind.toUpperCase()}）`, ...weld.review_notes].join('；')}>
+      <TableBody>{visibleRows.map(weld => <TableRow key={weld.weld_id} data-focused={focus?.object_id===weld.weld_id||undefined} data-cross-line-supplement={weld.cross_line_supplement||undefined} title={[`${kindLabels[weld.kind]}连接（${weld.kind.toUpperCase()}）`, ...weld.review_notes].join('；')}>
         {job.weld_columns.map(label => {
           const value = weldCellText(label, weld.cells?.[label])
           if (label === '焊点编号') {
@@ -89,7 +91,8 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
                 <small title={kindLabels[weld.kind]}>{weld.kind.toUpperCase()}</small>
               </TableCell>
               <TableCell className="weld-cross-line" title={weld.other_pipeline}>
-                {isCrossLine(weld) ? <><Badge variant="outline">跨线口</Badge>{weld.other_pipeline ? <span>{weld.other_pipeline}</span> : null}</> : '—'}
+                {weld.cross_line_supplement ? <Badge variant="outline">跨线补焊</Badge> : null}
+                {weld.other_pipeline ? <span>{weld.other_pipeline}</span> : weld.cross_line_supplement ? null : '—'}
               </TableCell>
               <WeldCheck weld={weld}/>
             </Fragment>
