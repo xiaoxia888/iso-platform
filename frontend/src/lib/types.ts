@@ -108,7 +108,7 @@ export type PipelineHealth = {state:'ok'|'review'|'error'|'pending';label:string
 export type TreeHealth = {pipelines:Record<string,PipelineHealth>;sites:Record<string,{total:number;issues:number}>;zones:Record<string,{total:number;issues:number}>;since:string;import_report:ImportSummary|null}
 export type ScopePipeline = TreePipeline & {hierarchy?:{site_name:string;zone_name:string};health:PipelineHealth;error:string;segmentation?:{status:string;material_version?:number;issue_count?:number}}
 export type ScopePage = PageData<ScopePipeline> & {job_ids:string[];summary:{total:number;ok:number;review:number;error:number;pending:number}}
-export type ScopeOperation = {id:string;project_id:string;scope:TreeScope;action:'parse'|'draw'|'classify'|'segment'|'number'|'weld-number'|'locate-welds';object_type:string;status:string;can_stop?:boolean;updated_at:string;current_pipeline:string;phase?:string;phase_progress?:{step:number;steps:number;done:number;total:number;offset?:number;pipelines?:number};material_version?:number;error:string;progress:{done:number;total:number;success:number;failed:number};location_summary?:{found:number;remaining:number;skipped:number};artifacts:string[]}
+export type ScopeOperation = {id:string;project_id:string;scope:TreeScope;action:'parse'|'draw'|'classify'|'segment'|'number'|'weld-number'|'material-number'|'locate-welds';object_type:string;status:string;can_stop?:boolean;updated_at:string;current_pipeline:string;phase?:string;phase_progress?:{step:number;steps:number;done:number;total:number;offset?:number;pipelines?:number};material_version?:number;error:string;progress:{done:number;total:number;success:number;failed:number};location_summary?:{found:number;remaining:number;skipped:number};artifacts:string[]}
 export function scopeOperationActive(status?:string) {
   return status==='queued'||status==='running'||status==='stopping'
 }
@@ -132,6 +132,11 @@ export type MaterialDraft = { name: string; group: 'CS' | 'SS' | null; aliases: 
 export type Material = MaterialDraft & { id: string; revision: number }
 export type MaterialMatch = { status: string; name: string; group: 'CS' | 'SS' | null; source: string; matches: string[] }
 export type PageData<T> = { items: T[]; total: number; filtered: number; page: number; limit: number; pages: number }
+export type MaterialTableView = 'summary' | 'detail'
+export type ReportTablePage = PageData<{id: string; cells: Record<string, string | number>}> & {
+  columns: string[]
+}
+export type MaterialTablePage = ReportTablePage & { view: MaterialTableView }
 export type NativeMaterial = { id: string; name: string; catalogue: string; xtext: string; ytext: string; ztext: string; material_id: string | null; material_name: string; group: string | null; ignored: boolean; review_required?: boolean; code_count: number; recognition: string; explanation: string; scope?: string; code_examples?: string[] }
 export type NativePage = PageData<NativeMaterial> & { unmapped: number; scoped_pending: number; scope: string; counts: { all: number; piping: number; other: number }; version: number }
 export type CatalogueSync = { status: string; error?: string; report?: { count: number; added: number; updated: number; source: { catalogue_count: number; mdb?: string }; version: number } }

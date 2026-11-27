@@ -8,13 +8,14 @@ import uuid
 
 from app.domain.models import ConflictError, InputError
 from app.services.jobs import BUSY
+from app.services.material_numbering import save_material_numbering
 from app.services.pipelines import cleanup, require_retirable
 from app.services.scope_calculations import CALCULATIONS, INACTIVITY_SECONDS, CalculationStopped, CalculationTimedOut, run_calculation
 from app.services.storage import timestamp
 from app.services.workspace_scope import selected_ids
 from app.services.task_exports import export_task, result_versions
 
-ACTIONS={'parse':'解析 IDF','draw':'生成图纸','classify':'划分 S/F 口','segment':'管线分段','number':'元件编号','weld-number':'焊口编号'}
+ACTIONS={'parse':'解析 IDF','draw':'生成图纸','classify':'划分 S/F 口','segment':'管线分段','number':'专项标注','weld-number':'焊口编号','material-number':'元件编号'}
 ACTIVE = {'queued', 'running', 'stopping'}
 RESTARTED = '服务关闭中断了范围操作，可重新执行。'
 
@@ -164,8 +165,14 @@ class WorkspaceOperations:
             with self.store.lock:
                 if should_stop():raise CalculationStopped
                 updated = dict(operation,progress=operation['progress'].copy(),rows=operation['rows'][:])
-                for job in jobs:self.record_result(updated,job,save=False)
                 with self.store.connection() as database:
+                    for job in jobs:
+                        pieces = job.pop('_material_pieces', None)
+                        if pieces is not None:
+                            save_material_numbering(database, job, pieces)
+                        self.record_result(updated, job, save=False)
+                        if pieces is not None:
+                            job.update(operation['previous_states'][job['id']])
                     self.store.write_jobs(database,jobs)
                     self.save(updated,database)
                 operation.update(updated)

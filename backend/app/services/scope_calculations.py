@@ -15,7 +15,7 @@ from app.domain.models import ConflictError, InputError
 from app.engines.windows_job import ProcessTree
 
 
-CALCULATIONS = {'classify', 'weld-number', 'segment', 'number'}
+CALCULATIONS = {'classify', 'weld-number', 'segment', 'number', 'material-number'}
 INACTIVITY_SECONDS = 180
 
 
@@ -136,20 +136,25 @@ def calculate(service, operation, report, publish):
 
     from app.services.segmentation import segment_job
     from app.services.components.editing import update_numbering
+    from app.services.material_numbering import prepare_material_numbering
     from app.domain.rules import WeldRules
 
-    resolver, stock_rules = None, None
+    resolver = service.materials.resolver() if action in {'segment', 'material-number'} else None
+    dimensions = service.materials.dimensions() if action == 'material-number' else None
+    stock_rules = None
     if action == 'segment':
-        resolver = service.materials.resolver()
         project = service.projects.get(operation['project_id'])
         stock_rules = WeldRules.model_validate(project['rules'])
         report('准备分段规则',material_version=resolver.version,profile_revision=project['profile_revision'])
+    phase = {'segment': '计算管线分段', 'number': '计算专项标注编号', 'material-number': '识别待编号的实物元件'}[action]
     for key in ids:
         job = service.store.get(key)
-        report('计算管线分段' if action == 'segment' else '计算元件编号', job['name'])
+        report(phase, job['name'])
         try:
             if action == 'segment':
                 segment_job(service, job, resolver, stock_rules)
+            elif action == 'material-number':
+                prepare_material_numbering(job, service.load_model(job), resolver, dimensions)
             else:
                 update_numbering(service, job, operation['object_type'], operation['enabled'])
         except Exception as error:

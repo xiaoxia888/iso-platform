@@ -102,7 +102,7 @@ class WorkspaceScopeTests(TestCase):
             linked, = [row for row in detail['welds'] if row.get('other_pipeline') == 'B']
             self.assertIs(linked['cross_line_supplement'], expected)
         self.assertEqual(styles.find('s:fills/s:fill/s:patternFill/s:fgColor', ns).get('rgb'), 'FFEAF3FF')
-        self.assertEqual(sheet.find('s:autoFilter', ns).get('ref'), f'A1:Z{len(rows)}')
+        self.assertEqual(sheet.find('s:autoFilter', ns).get('ref'), f'A1:AB{len(rows)}')
         self.assertEqual(self.client.get(f'/api/jobs/{a["id"]}/welds.xlsx').status_code, 200)
 
     def test_shared_explicit_interface_is_counted_once_with_both_numbered_sources(self):

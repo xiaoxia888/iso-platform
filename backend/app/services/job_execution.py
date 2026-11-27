@@ -62,7 +62,7 @@ def render_job(service, job, renderer):
                          '请检查是否提供全部图页的 PLT／HIT，或在焊口表中人工定位；原图仍可预览。')
     enabled=[row for row in job.get('component_objects',[]) if row.get('enabled')]
     if enabled and not job['welds'] and not any(row.get('location') for row in enabled):
-        raise InputError('启用的元件编号全部未定位，请先在元件表中核对定位。')
+        raise InputError('启用的专项标注全部未定位，请先在元件表中核对定位。')
     directory = service.store.directory(job['id'])
     _, sheets = service.load(job)
     destination = directory/'outputs'/f'r{job["revision"]}-{uuid.uuid4().hex[:8]}'
@@ -97,5 +97,5 @@ def render_job(service, job, renderer):
     result['delivery_format'] = DELIVERY_FORMAT
     job.update(artifact_dir=str(destination), artifacts=result['files'], result=result,
                status='review' if result['issues'] or job['warnings'] else 'completed')
-    record_event(job, f'已生成 {result["pages"]} 页图纸，标注 {result["annotated"]} 个焊口、{result.get("component_annotations",0)} 个元件编号。')
+    record_event(job, f'已生成 {result["pages"]} 页图纸，标注 {result["annotated"]} 个焊口、{result.get("component_annotations",0)} 个专项标注。')
     return job

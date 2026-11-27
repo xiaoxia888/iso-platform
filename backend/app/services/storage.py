@@ -33,6 +33,12 @@ class Store:
         with self.connection() as database:
             database.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, updated TEXT NOT NULL, payload TEXT NOT NULL)')
             database.execute(ENTITY_TABLE_SQL)
+            database.execute("""
+                CREATE TABLE IF NOT EXISTS material_number_counters (
+                    project_id TEXT NOT NULL, code TEXT NOT NULL,
+                    last_number INTEGER NOT NULL, PRIMARY KEY (project_id, code)
+                )
+            """)
             database.execute("CREATE INDEX IF NOT EXISTS jobs_project_index ON jobs(json_extract(payload,'$.project_id'))")
             database.execute("CREATE INDEX IF NOT EXISTS jobs_project_updated ON jobs(json_extract(payload,'$.project_id'),updated)")
             database.execute("CREATE INDEX IF NOT EXISTS jobs_task_index ON jobs(json_extract(payload,'$.task_id'))")

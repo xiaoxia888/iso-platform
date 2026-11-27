@@ -30,7 +30,7 @@ def duplicates(store, project_id, name, zone_id, *, include_native_branches=Fals
     return [json.loads(r[0]) for r in rows]
 
 def inherit(new,old):
-    for key in ['welds','component_objects','component_selection','imported_rows','table_import_id','weld_table_authoritative','component_table_overrides','weld_numbering','numbering_start_weld_id','weld_location_recovery']:
+    for key in ['welds','component_objects','component_selection','imported_rows','table_import_id','weld_table_authoritative','component_table_overrides','weld_numbering','numbering_start_weld_id','weld_location_recovery','material_piece_numbers']:
         if key in old:new[key]=deepcopy(old[key])
     def idf_hashes(row):
         return sorted(item['sha256'] for item in row['inputs'] if Path(item['name']).suffix.lower()=='.idf')

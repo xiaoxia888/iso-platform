@@ -6,7 +6,7 @@ import {isolatedProject,configureCurrentProject} from './helpers'
 
 const root=path.resolve('../backend/tests/data/project_variants')
 async function enable(page:import('@playwright/test').Page){
-  await configureCurrentProject(page,'元件编号')
+  await configureCurrentProject(page,'专项标注')
   await expect(page.getByRole('switch')).toHaveCount(0)
   await expect(page.getByLabel('单元号',{exact:true})).toHaveCount(0)
   await page.getByRole('button',{name:'保存配置',exact:true}).click()

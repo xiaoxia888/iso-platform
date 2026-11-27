@@ -201,7 +201,7 @@ class AnnotationIndexTests(unittest.TestCase):
         self.assertIn('W00001',content);self.assertNotIn('W00000',content)
         self.assertIn('异常原因',content)
         from app.domain.weld_table import FIELDS
-        self.assertEqual(len(FIELDS),24)
+        self.assertEqual(len(FIELDS),26)
 
     def test_two_thousand_pipeline_paging_does_not_load_weld_payloads(self):
         import uuid

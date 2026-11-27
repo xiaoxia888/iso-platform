@@ -21,6 +21,8 @@ from app.rendering.workbook import XLSX_MEDIA_TYPE
 from app.services.jobs import Jobs, public_job
 from app.api.project_routes import router as project_router
 from app.api.material_routes import router as material_router
+from app.api.material_table_routes import router as material_table_router
+from app.api.cut_table_routes import router as cut_table_router
 from app.api.weld_import_routes import router as weld_import_router
 from app.api.task_routes import router as task_router
 from app.api.task_import_routes import router as task_import_router
@@ -59,6 +61,8 @@ def create_app(data_root=None, start_worker=True, frontend_root=None, *, initial
     app = FastAPI(title=APP_TITLE, version='0.1.0', lifespan=lifespan)
     app.include_router(project_router)
     app.include_router(material_router)
+    app.include_router(material_table_router)
+    app.include_router(cut_table_router)
     app.include_router(weld_import_router)
     app.include_router(task_router)
     app.include_router(task_import_router)

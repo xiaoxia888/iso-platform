@@ -5,7 +5,7 @@ import {Alert,AlertTitle,AlertDescription} from '@/components/ui/alert'
 import {Download,LoaderCircle} from 'lucide-react'
 import {scopeOperationActive,type ScopeOperation} from '@/lib/types'
 
-export const scopeActionLabels={parse:'解析 IDF',classify:'划分 S/F 口',segment:'管线分段',draw:'生成图纸',number:'元件编号','weld-number':'焊口编号','locate-welds':'焊口定位'}
+export const scopeActionLabels={parse:'解析 IDF',classify:'划分 S/F 口',segment:'管线分段',draw:'生成图纸',number:'专项标注','weld-number':'焊口编号','material-number':'元件编号','locate-welds':'焊口定位'}
 
 export function scopeProgressDisplay(operation: ScopeOperation) {
   const busy = scopeOperationActive(operation.status)

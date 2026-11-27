@@ -48,7 +48,7 @@ test('tree scopes run across batches, subset selection stays visible, and export
   await overview.getByLabel('勾选管线 SCOPE-C',{exact:true}).check()
   await expect(overview.locator('tbody tr')).toHaveCount(3)
   await expect(page.getByText('已勾选 2 条管线',{exact:true})).toBeVisible()
-  await page.getByRole('button',{name:'元件编号',exact:true}).click()
+  await page.getByRole('button',{name:'专项标注',exact:true}).click()
   const pending=page.waitForResponse(r=>r.url().endsWith('/api/workspace/operations')&&r.request().method()==='POST')
   await page.getByRole('menuitem',{name:'生成／更新支架编号',exact:true}).click()
   const operation=await(await pending).json();expect(operation.progress.total).toBe(2);await idle(request,operation.id)

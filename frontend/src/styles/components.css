@@ -6,6 +6,8 @@
 .component-member-list { display:flex; flex-direction:column; gap:8px; max-height:220px; overflow:auto; margin-top:10px; }
 .component-member-list li { display:flex; flex-direction:column; gap:2px; font-size:12px; }
 .component-table-content [data-focused=true] { background:var(--accent); box-shadow:inset 3px 0 var(--primary); }
+.material-table-scroll table { min-width:960px; }
+.cut-table-scroll table { min-width:480px; }
 @media(max-width:700px) {
  .component-settings-inputs { gap:10px; }
  .component-table-toolbar>input { max-width:none; flex-basis:100%; margin-left:0; }

@@ -82,7 +82,7 @@ test('SITE / ZONE import owns unit, numbering is optional and table positions ma
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
   await page.screenshot({path:info.outputPath('tree-mobile.png')})
   expect(errors).toEqual([])
-  await page.setViewportSize({width:1366,height:768});await configureCurrentProject(page,'元件编号')
+  await page.setViewportSize({width:1366,height:768});await configureCurrentProject(page,'专项标注')
   await expect(page.getByRole('switch')).toHaveCount(0)
   await expect(page.getByLabel('单元号',{exact:true})).toHaveCount(0)
   await expect(page.getByLabel('支架前缀',{exact:true})).toBeVisible()

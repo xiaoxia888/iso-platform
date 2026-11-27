@@ -3,6 +3,92 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {isolatedProject,runScopeAction} from './helpers'
 
+test('material numbering fills the two weld-side columns from the selected pipeline',async({page,request})=>{
+  const project=await isolatedProject(page,request)
+  const site=(await (await request.get(`/api/drawing-tree/sites?project_id=${project.id}`)).json()).items[0]
+  const zone=(await (await request.get(`/api/drawing-tree/sites/${site.id}/zones`)).json()).items[0]
+  const source=await fs.readFile(path.resolve('../examples/100-B-2/100-B-2.idf'))
+  const response=await request.post('/api/tasks',{multipart:{
+    project_id:project.id,zone_id:zone.id,mode:'restore',
+    files:{name:'100-B-2.idf',mimeType:'application/octet-stream',buffer:source},
+  }})
+  expect(response.status(),await response.text()).toBe(201)
+  const {pipelines:[{id}]}=await response.json()
+  await page.goto('/')
+  const tree=page.getByLabel('模型结构树',{exact:true})
+  await tree.getByRole('button',{name:'100-B-2',exact:true}).click()
+  const toolbar=page.getByLabel('所选范围操作',{exact:true})
+  await expect(toolbar.getByRole('button',{name:'专项标注',exact:true})).toBeVisible()
+  const result=await runScopeAction(page,request,'元件编号')
+  expect(result.status).toBe('completed')
+  const welds=page.locator('.weld-table-scroll')
+  await expect(welds.getByRole('columnheader',{name:'元件编号1',exact:true})).toHaveCount(1)
+  await expect(welds.getByRole('columnheader',{name:'元件编号2',exact:true})).toHaveCount(1)
+  const job=await (await request.get(`/api/jobs/${id}`)).json()
+  const visibleNumber=job.welds.slice(0,10).map((row:{cells:Record<string,string>})=>row.cells['元件编号1'])
+    .find((number:string)=>number)
+  expect(visibleNumber).toBeTruthy()
+  await expect(welds.getByRole('cell',{name:visibleNumber,exact:true}).first()).toBeAttached()
+  await page.getByRole('tab',{name:'材料表',exact:true}).click()
+  const materials = page.getByLabel('管线材料表',{exact:true})
+  await expect(materials.getByRole('columnheader',{name:'材料编码',exact:true})).toBeVisible()
+  await expect(materials.getByRole('columnheader',{name:'数量',exact:true})).toBeVisible()
+  await materials.getByRole('radio',{name:'实物明细',exact:true}).click()
+  await materials.getByRole('textbox',{name:'搜索材料表',exact:true}).fill(visibleNumber)
+  await expect(materials.getByRole('cell',{name:visibleNumber,exact:true})).toBeVisible()
+  await expect(materials.locator('tbody tr')).toHaveCount(1)
+  const file = page.waitForEvent('download')
+  await materials.getByRole('link',{name:'导出材料明细',exact:true}).click()
+  expect((await file).suggestedFilename()).toBe('材料明细.xlsx')
+})
+
+test('the cut table refreshes after stock segmentation and exports the displayed pieces', async ({page, request}) => {
+  const project = await isolatedProject(page, request)
+  const {items: [site]} = await (await request.get(`/api/drawing-tree/sites?project_id=${project.id}`)).json()
+  const {items: [zone]} = await (await request.get(`/api/drawing-tree/sites/${site.id}/zones`)).json()
+  const header = Array.from({length: 10}, (_, row) => Array.from({length: 14}, (_, column) => {
+    const index = row * 14 + column
+    return String(index === 40 ? 100 : index === 41 ? 3 : 0).padStart(8)
+  }).join(''))
+  const fields = ',      ,       0 ,    ,      0     2'
+  const source = Buffer.from([...header, '   -6 CUT-TEST', '  300 0 0 0 0 0 0 64 0' + fields,
+    '  100 0 0 0 2500000 0 0 64 1' + fields, '  -20 P-CS', '  -21 PIPE CS BW',
+    '  999 0 0 0 0 0 0 64 0' + fields, ''].join('\n'), 'ascii')
+  const response = await request.post('/api/tasks', {multipart: {
+    project_id: project.id, zone_id: zone.id, mode: 'restore',
+    files: {name: 'CUT-TEST.idf', mimeType: 'application/octet-stream', buffer: source},
+  }})
+  expect(response.status(), await response.text()).toBe(201)
+
+  await page.goto('/')
+  await page.getByLabel('模型结构树', {exact: true}).getByRole('button', {name: 'CUT-TEST', exact: true}).click()
+  await page.getByRole('tab', {name: '切管表', exact: true}).click()
+  const cuts = page.getByLabel('管线切管表', {exact: true})
+  await expect(cuts.getByRole('columnheader')).toHaveText(['件号', '切割长度(mm)', 'DN(mm)', '备注'])
+  await expect(cuts.getByRole('cell', {name: '25000', exact: true})).toBeVisible()
+
+  const operation = await runScopeAction(page, request, '管线分段')
+  expect(operation.progress.success).toBe(1)
+  await expect(cuts.getByRole('cell', {name: '12000', exact: true})).toHaveCount(2)
+  await expect(cuts.getByRole('cell', {name: '1000', exact: true})).toBeVisible()
+  await expect(cuts.getByRole('cell', {name: /分段焊口/})).toHaveCount(3)
+  await cuts.getByRole('textbox', {name: '搜索切管表', exact: true}).fill('12000')
+  await expect(cuts.getByRole('cell', {name: '1000', exact: true})).toHaveCount(0)
+
+  const excel = page.waitForEvent('download')
+  await cuts.getByRole('link', {name: '导出切管表', exact: true}).click()
+  expect((await excel).suggestedFilename()).toBe('切管表.xlsx')
+
+  const csv = page.waitForEvent('download')
+  await page.getByRole('button', {name: '导出', exact: true}).click()
+  await page.getByRole('menuitem', {name: '切管表（CSV）', exact: true}).click()
+  const file = await csv
+  expect(file.suggestedFilename()).toBe('切管表.csv')
+  const saved = await file.path()
+  expect(saved).toBeTruthy()
+  expect((await fs.readFile(saved!, 'utf8')).match(/,12000,/g)).toHaveLength(2)
+})
+
 test('node selection covers all pages, explicit subsets replace it, and pipe navigation is atomic',async({page,request},info)=>{
   test.setTimeout(120000)
   const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
@@ -20,7 +106,7 @@ test('node selection covers all pages, explicit subsets replace it, and pipe nav
   await page.setViewportSize({width:1366,height:768});await page.goto('/')
   const toolbar=page.getByLabel('所选范围操作',{exact:true}),overview=page.getByLabel('所选范围管线',{exact:true}),tree=page.getByLabel('模型结构树',{exact:true})
   await expect(toolbar).toContainText('请选择节点或勾选管线')
-  for(const name of ['焊口编号','元件编号','生成图纸','划分 S/F 口','管线分段','导出','批量删除'])await expect(toolbar.getByRole('button',{name,exact:true})).toBeDisabled()
+  for(const name of ['焊口编号','元件编号','专项标注','生成图纸','划分 S/F 口','管线分段','导出','批量删除'])await expect(toolbar.getByRole('button',{name,exact:true})).toBeDisabled()
   await expect(page.getByRole('button',{name:'解析 IDF',exact:true})).toHaveCount(0)
   await tree.getByRole('button',{name:`ZONE ${zone.name}`,exact:true}).click()
   await expect(toolbar).toContainText('22 条管线');await expect(overview.locator('tbody tr')).toHaveCount(20)
@@ -38,7 +124,7 @@ test('node selection covers all pages, explicit subsets replace it, and pipe nav
   await overview.getByLabel('勾选管线 SELECT-22',{exact:true}).check()
   await expect(toolbar).toContainText('已勾选 2 条管线')
   const pending=page.waitForResponse(r=>r.url().endsWith('/api/workspace/operations')&&r.request().method()==='POST')
-  await toolbar.getByRole('button',{name:'元件编号',exact:true}).click();await page.getByRole('menuitem',{name:'生成／更新支架编号',exact:true}).click()
+  await toolbar.getByRole('button',{name:'专项标注',exact:true}).click();await page.getByRole('menuitem',{name:'生成／更新支架编号',exact:true}).click()
   const op=await(await pending).json()
   expect(new Set(op.scope.job_ids)).toEqual(new Set(jobs.filter((j:any)=>['SELECT-21','SELECT-22'].includes(j.name)).map((j:any)=>j.id)))
   await expect.poll(async()=>(await(await request.get(`/api/workspace/operations/${op.id}`)).json()).status).toBe('completed')
@@ -70,7 +156,7 @@ test('node selection covers all pages, explicit subsets replace it, and pipe nav
   const third=jobs.find((j:any)=>j.name==='SELECT-03')
   await page.route(`**/api/jobs/${third.id}`,async route=>{await new Promise(resolve=>setTimeout(resolve,1200));await route.continue()})
   const refresh=page.waitForRequest(r=>r.url().endsWith(`/api/jobs/${third.id}`)&&r.method()==='GET')
-  await toolbar.getByRole('button',{name:'元件编号',exact:true}).click();await page.getByRole('menuitem',{name:'生成／更新支架编号',exact:true}).click()
+  await toolbar.getByRole('button',{name:'专项标注',exact:true}).click();await page.getByRole('menuitem',{name:'生成／更新支架编号',exact:true}).click()
   await refresh
   await page.getByRole('dialog').getByRole('button',{name:'完成',exact:true}).click()
   await tree.getByRole('button',{name:'SELECT-01',exact:true}).click()

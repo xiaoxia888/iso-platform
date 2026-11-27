@@ -13,6 +13,8 @@ import { WeldImportDialog } from '@/features/imports/WeldImportDialog'
 import { DrawingPreview } from './DrawingPreview'
 import { JobContext } from './JobContext'
 import { WeldTable } from './WeldTable'
+import { MaterialTable } from './MaterialTable'
+import { CutTable } from './CutTable'
 import { WeldEditor } from './WeldEditor'
 import {JobChecks} from './JobChecks'
 
@@ -67,9 +69,11 @@ export function JobWorkspace({ treeManaged=false, job, project, working, onChang
       <JobChecks job={job} project={project} open={checksOpen} disabled={disabled} onOpenChange={setChecksOpen} onWelds={()=>setTab('welds')} onLog={()=>setTab('log')}
         onRecheck={()=>{void recheckInterfaces()}} onViewWeld={weld=>{setSelectedWeld(null);setViewTarget(weld);setTab('preview')}}/>
       <Tabs className="job-tabs" value={tab} onValueChange={value => { setTab(value); if (value !== 'preview') {setSelectedWeld(null);setViewTarget(null)} }}>
-        <div className="job-tabs-heading"><TabsList variant="line"><TabsTrigger value="welds">焊口表</TabsTrigger><TabsTrigger value="components">元件表</TabsTrigger><TabsTrigger value="preview">图纸预览</TabsTrigger><TabsTrigger value="log">运行记录</TabsTrigger></TabsList>{taskSummary}</div>
+        <div className="job-tabs-heading"><TabsList variant="line"><TabsTrigger value="welds">焊口表</TabsTrigger><TabsTrigger value="materials">材料表</TabsTrigger><TabsTrigger value="cuts">切管表</TabsTrigger><TabsTrigger value="components">元件表</TabsTrigger><TabsTrigger value="preview">图纸预览</TabsTrigger><TabsTrigger value="log">运行记录</TabsTrigger></TabsList>{taskSummary}</div>
         <TabsContent value="welds"><WeldTable job={job} disabled={disabled} focus={focus} onEdit={setEditing} onReset={() => { void onChange(() => api.resetWelds(job)) }} onClassify={(weld, classification) => { void onChange(() => api.weld(job, weld.weld_id, { classification })) }} onLocate={weld => { setSelectedWeld(weld); setTab('preview') }} /></TabsContent>
         <TabsContent value="components"><ComponentTable managed={treeManaged} job={job} kind={componentKind} onKind={setComponentKind} disabled={disabled} onEdit={setEditingComponent} onLocate={locateComponent} onView={viewComponent} onProjects={onProjects} onRenumber={numberComponents} scopeLabel={numberingScopeLabel} focus={focus}/></TabsContent>
+        <TabsContent value="materials"><MaterialTable key={job.id} job={job} disabled={disabled}/></TabsContent>
+        <TabsContent value="cuts"><CutTable key={job.id} job={job} disabled={disabled}/></TabsContent>
         <TabsContent value="preview"><DrawingPreview job={job} selectedWeld={selectedWeld} viewTarget={viewTarget} disabled={disabled} onCancel={() => {setSelectedWeld(null);setViewTarget(null)}} onLocate={async (weld, location) => {
           const next = await onChange(() => weld.object_type?api.editComponent(job,weld.weld_id,{location}):api.weld(job, weld.weld_id, { location }))
           if (next) { setSelectedWeld(null); toast.success(`${weld.object_type?objectLabels[weld.object_type]:'焊口'} ${weld.number} 的人工定位已保存。`) }
@@ -82,7 +86,7 @@ export function JobWorkspace({ treeManaged=false, job, project, working, onChang
           {job.engine_attempted ? <Button size="sm" variant="outline" asChild><a href={`/api/jobs/${job.id}/engine-log`} download>下载引擎日志</a></Button> : null}
         </div></TabsContent>
       </Tabs>
-      <div className="job-status"><span>{job.result ? `${job.result.incomplete ? '图纸不完整 · ' : ''}当前管线 ${job.result.pages} 页 · 标注 ${job.result.annotated} 个焊口${job.result.component_annotations ? ` · ${job.result.component_annotations} 个元件编号` : ''} · 未定位 ${job.result.unresolved} 个` : `${job.welds.length} 个焊口 · 已定位 ${job.summary.located} 个 · 可编辑编号与分类`}</span><div className="action-row">{boundaryCount || job.warnings.length || job.result?.issues ? <Button size="xs" variant="link" onClick={() => setChecksOpen(true)}>查看提示</Button> : null}{job.result ? <Button asChild size="sm" variant="outline"><a href={api.file(job, 'delivery.zip')} download><Download data-icon="inline-start" />当前管线结果</a></Button> : null}</div></div>
+      <div className="job-status"><span>{job.result ? `${job.result.incomplete ? '图纸不完整 · ' : ''}当前管线 ${job.result.pages} 页 · 标注 ${job.result.annotated} 个焊口${job.result.component_annotations ? ` · ${job.result.component_annotations} 个专项标注` : ''} · 未定位 ${job.result.unresolved} 个` : `${job.welds.length} 个焊口 · 已定位 ${job.summary.located} 个 · 可编辑编号与分类`}</span><div className="action-row">{boundaryCount || job.warnings.length || job.result?.issues ? <Button size="xs" variant="link" onClick={() => setChecksOpen(true)}>查看提示</Button> : null}{job.result ? <Button asChild size="sm" variant="outline"><a href={api.file(job, 'delivery.zip')} download><Download data-icon="inline-start" />当前管线结果</a></Button> : null}</div></div>
     </section>
     <WeldImportDialog open={importing} onOpenChange={setImporting} job={job} onImported={next => { setSelectedWeld(null); void onChange(() => Promise.resolve(next)) }} />
     {editing ? <WeldEditor key={editing.weld_id} weld={editing} disabled={disabled} numberingStart={job.numbering_start_weld_id === editing.weld_id} onClose={() => setEditing(null)} onSave={async values => Boolean(await onChange(() => api.weld(job, editing.weld_id, values)))} /> : null}

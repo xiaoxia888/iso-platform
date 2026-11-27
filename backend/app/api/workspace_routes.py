@@ -9,6 +9,8 @@ from fastapi.responses import Response, FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.domain.models import InputError
+from app.api.cut_table_routes import cut_table_download
+from app.api.material_table_routes import material_table_download
 from app.rendering.export import weld_workbook, write_weld_csv
 from app.rendering.workbook import XLSX_MEDIA_TYPE
 from app.services.jobs import require_idle
@@ -30,14 +32,14 @@ class Selection(BaseModel):
 
 class Action(BaseModel):
     scope: Scope
-    action: Literal['parse','draw','classify','segment','number','weld-number']
+    action: Literal['parse','draw','classify','segment','number','weld-number','material-number']
     object_type: str=''
     enabled: bool=True
 
 
 class Export(BaseModel):
     scope: Scope
-    kind: Literal['welds','welds-xlsx','valve','flange','support','material-errors','drawings']
+    kind: Literal['welds','welds-xlsx','materials','materials-xlsx','cuts','cuts-xlsx','valve','flange','support','material-errors','drawings']
     operation_id: str|None=None
 
 
@@ -166,6 +168,10 @@ def export(payload:Export,request:Request):
         if payload.kind=='welds-xlsx':
             return Response(weld_workbook(jobs), media_type=XLSX_MEDIA_TYPE,
                             headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
+        if payload.kind in {'materials', 'materials-xlsx'}:
+            return material_table_download(service, jobs, 'summary', 'xlsx' if payload.kind == 'materials-xlsx' else 'csv')
+        if payload.kind in {'cuts', 'cuts-xlsx'}:
+            return cut_table_download(service, jobs, 'xlsx' if payload.kind == 'cuts-xlsx' else 'csv')
         if payload.kind=='drawings':
             key=uuid.uuid4().hex
             task={'id':key,'revision':1,'title':'所选范围图纸'}

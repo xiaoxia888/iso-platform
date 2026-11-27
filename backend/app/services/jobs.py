@@ -38,6 +38,8 @@ from app.services.storage import Store, timestamp
 from app.services.welds import build_welds
 from app.services.end_welds import discard_unconfirmed_automatic_ends, named, remove_adjacent_duplicates
 from app.services.materials import Materials
+from app.services.material_numbering import bind_material_numbers
+from app.services.material_pieces import material_pieces
 from app.services.projects import Projects
 from app.services.profiles import profile_snapshot
 from app.services.weld_imports import WeldImports, reconcile, overlay_imported_fields
@@ -77,7 +79,7 @@ def require_idle(job, revision=None):
 
 
 def public_job(job, detail=True):
-    result = {key: value for key, value in job.items() if key not in {'bundle_dir', 'artifact_dir', 'engine_run_dir', 'imported_rows','component_objects','native_source_bundle_dir','component_table_overrides','weld_location_recovery'}}
+    result = {key: value for key, value in job.items() if key not in {'bundle_dir', 'artifact_dir', 'engine_run_dir', 'imported_rows','component_objects','native_source_bundle_dir','component_table_overrides','weld_location_recovery','material_piece_numbers'}}
     result['component_imports']={kind:{'count':len(value['rows']),'filename':value['filename']} for kind,value in job.get('component_table_overrides',{}).items()}
     numbered=sum(bool(row.get('number')) for row in job.get('welds',[]))
     result['weld_numbering']={**job.get('weld_numbering',{'enabled':True}), 'numbered':numbered,
@@ -322,8 +324,10 @@ class Jobs:
             welds = comparison.pop('rows')
             job['table_errors'] = comparison['errors']
             job['import_comparison'] = comparison
-        enrich_welds(model, welds, resolver, self.materials.dimensions())
+        enrich_welds(model, welds, resolver, self.materials.dimensions(), cuts=cuts)
         overlay_imported_fields(welds)
+        if numbers := job.get('material_piece_numbers'):
+            bind_material_numbers(welds, material_pieces(model, welds, cuts=cuts), numbers)
         job['material_issues'] = []
         job['material_revision'] = resolver.version
         support_points = support_controls(model, sheets) if sheets else []

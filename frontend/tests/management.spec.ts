@@ -121,7 +121,7 @@ test('optional task CSV import keeps 22 weld numbers without changing new tasks 
   expect(job.import_comparison.model_only).toBe(1)
   expect(job.welds[0].number).toBe('1G')
   expect(job.welds[0].classification).toBe('field')
-  expect(job.weld_columns).toHaveLength(24)
+  expect(job.weld_columns).toHaveLength(26)
   const fresh = await (await request.post('/api/jobs', { multipart: { mode: 'restore', project_id: project.id, files: { name: 'fresh.idf', mimeType: 'application/octet-stream', buffer: await fs.readFile(source!) } } })).json()
   expect(fresh.table_import_id).toBeNull()
   expect(fresh.welds).toHaveLength(23)

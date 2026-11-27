@@ -1,7 +1,7 @@
 import type { CatalogueSync, Classification, Dimension, DrawingTemplate, EngineSettings, ImportPreview, Job, Location, Material, MaterialDraft, MaterialMatch, NativeMaterial, NativePage, PageData, Project, ProjectDraft, Rules } from './types'
 import type { DrawingTask, DrawingTaskSummary,DrawingSite,DrawingZone,TreePipeline,ObjectKind,PlotTarget } from './types'
 import type { AnnotationFilters,AnnotationPage,PdmsTemplate,PipelineSummary } from './types'
-import type {TreeScope,ScopePage,TreeHealth,ScopeOperation,ImportProgress,MaterialError} from './types'
+import type {TreeScope,ScopePage,TreeHealth,ScopeOperation,ImportProgress,MaterialError,MaterialTableView,MaterialTablePage,ReportTablePage} from './types'
 import {uploadWithProgress} from './import-upload'
 import type {ScopeDeletionPreview,ScopeTableKind,ScopeTablePreview} from './types'
 
@@ -51,6 +51,8 @@ export const api = {
     if(!response.ok){const data=await response.json().catch(()=>({detail:'导出未完成。'}));throw new Error(data.detail||'导出未完成。')}
     const names: Record<string, string> = {
       'welds-xlsx': '焊口表.xlsx', welds: '焊口表.csv', support: '支架表.csv', valve: '阀门表.csv', flange: '法兰表.csv',
+      'materials-xlsx': '材料表.xlsx', materials: '材料表.csv',
+      'cuts-xlsx': '切管表.xlsx', cuts: '切管表.csv',
       'material-errors': '材质错误清单.xlsx', drawings: '所选图纸.zip',
     }
     const url=URL.createObjectURL(await response.blob()),anchor=document.createElement('a')
@@ -67,6 +69,14 @@ export const api = {
   pdmsStatus:(id:string)=>request<{items:Record<string,import('./types').PdmsSync>}>(`/projects/${id}/pdms/status`),
   pdmsLog:(id:string,ref:string)=>`/api/projects/${id}/pdms/log?ref=${encodeURIComponent(ref)}`,
   workingIdf:(id:string)=>`/api/jobs/${id}/working-idf`,
+  materialTable:(job:Job,view:MaterialTableView,search:string,page:number,limit:number,signal?:AbortSignal)=>
+    request<MaterialTablePage>(`/jobs/${job.id}/material-table?${new URLSearchParams({view,search,page:String(page),limit:String(limit)})}`,{signal}),
+  materialTableFile:(job:Job,view:MaterialTableView,search:string)=>
+    `/api/jobs/${job.id}/material-table.xlsx?${new URLSearchParams({view,search})}`,
+  cutTable:(job:Job,search:string,page:number,limit:number,signal?:AbortSignal)=>
+    request<ReportTablePage>(`/jobs/${job.id}/cut-table?${new URLSearchParams({search,page:String(page),limit:String(limit)})}`,{signal}),
+  cutTableFile:(job:Job,search:string)=>
+    `/api/jobs/${job.id}/cut-table.xlsx?${new URLSearchParams({search})}`,
   pdmsProjects:(signal?:AbortSignal)=>request<{items:import('./types').InstalledPdmsProject[]}>('/pdms-projects',{signal}),
   pdmsProjectTemplates: (project: string, signal?: AbortSignal) => request<{ items: { name: string }[] }>(`/pdms-templates/project?${new URLSearchParams({ project })}`, { signal }),
   pdmsTemplates: (signal?: AbortSignal) => request<{ items: PdmsTemplate[] }>('/pdms-templates', { signal }),

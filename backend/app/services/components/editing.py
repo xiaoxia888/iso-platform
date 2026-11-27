@@ -15,7 +15,7 @@ def edit_object(service,key,object_id,values,revision):
             if not isinstance(number,str) or any(ord(c)<32 for c in number):raise InputError('编号需要为不含控制字符的文本。')
             if number:
                 if any(other['object_type']==row['object_type'] and other['object_id']!=row['object_id'] and other['number']==number for other in job['component_objects']):
-                    raise InputError('当前管线的同类元件编号不能重复。')
+                    raise InputError('当前管线的同类标注编号不能重复。')
                 row.update(number=number,manual_number=number,number_source='manual')
             else:row.pop('manual_number',None);row.update(number='',number_source='none')
         if 'location' in values:
@@ -28,7 +28,7 @@ def edit_object(service,key,object_id,values,revision):
                 row.update(location={k:location[k] for k in ['page','x_mm','y_mm']}|{'method':'manual'},location_status='manual')
         service.rebuild(job)
         job.update(revision=job['revision']+1,status='ready' if job['pages'] else 'needs_engine',error='')
-        job['events'].append({'time':timestamp(),'message':f'已更新元件编号 {row["number"]}，请重新生成图纸。'})
+        job['events'].append({'time':timestamp(),'message':f'已更新专项标注编号 {row["number"]}，请重新生成图纸。'})
     return public_job(service.store.mutate(key,change))
 
 

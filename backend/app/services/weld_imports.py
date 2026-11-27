@@ -11,7 +11,7 @@ import uuid
 from app.domain.geometry import point_key, segment_distance, stable_id
 from app.domain.models import ConflictError, InputError
 from app.domain.rules import WELD_KINDS, WeldRules
-from app.domain.weld_table import FIELDS, coordinate_text, point_type
+from app.domain.weld_table import FIELDS, MATERIAL_NUMBER_FIELDS, coordinate_text, point_type
 from app.parsers.text import decode_text
 from app.services.end_welds import build_end_plans
 from app.services.storage import timestamp
@@ -195,7 +195,7 @@ def overlay_imported_fields(welds):
     for row in welds:
         if not row.get('imported_cells'):continue
         for key,value in row['imported_cells'].items():
-            if key in FIELDS and value!='' and key not in {'页码','管线号','焊点编号','焊接类型','焊点类型','焊点位置'}:
+            if key in FIELDS and value!='' and key not in {'页码','管线号','焊点编号','焊接类型','焊点类型','焊点位置', *MATERIAL_NUMBER_FIELDS}:
                 row['details'][key]=value
 
 

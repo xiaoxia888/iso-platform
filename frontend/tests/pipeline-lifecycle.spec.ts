@@ -25,7 +25,7 @@ test('actions preserve tree; reimport replaces current pipeline and deletion rem
   await runScopeAction(page,request,'生成图纸')
   await page.getByRole('tab',{name:'元件表',exact:true}).click()
   await page.getByRole('combobox',{name:'元件表类型',exact:true}).selectOption('support')
-  await page.getByRole('button',{name:'元件编号',exact:true}).click()
+  await page.getByRole('button',{name:'专项标注',exact:true}).click()
   const numbered=page.waitForResponse(r=>r.url().endsWith('/api/workspace/operations')&&r.request().method()==='POST')
   await page.getByRole('menuitem',{name:'生成／更新支架编号',exact:true}).click()
   const numberOp=await(await numbered).json()

@@ -44,7 +44,7 @@ flowchart TD
 | `engines/batch.py` | 出图与目录同步共用的脱敏日志、批处理和进程树管理 |
 | `services/weld_imports.py` | 旧表解析、预览、管线／类型／坐标核对、项目表与编号保留 |
 | `services/weld_details.py` | 双侧元件归属、材质／规格／数量／坐标补全 |
-| `domain/weld_table.py` | 前端与 CSV 共用的 24 列契约及字段映射 |
+| `domain/weld_table.py` | 前端与 CSV 共用的焊口表字段映射 |
 | `services/classification.py` | 分类算法协议；默认实现不猜测分类 |
 | `services/locating.py` | 元件、原生焊口图元、控制点证据及同页管轴插值 |
 | `rendering/` | 字体实际宽度、编号框排布、矢量底图、输出和文字回查 |
