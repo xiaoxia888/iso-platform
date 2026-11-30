@@ -20,19 +20,27 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     idf = f'{stem}/{stem}.idf'
     expected = {idf, f'{stem}/{stem}.pdf'} | {f'{stem}/{stem}_Sht_{page}.{ext}' for page in pages.values() for ext in ('hit', 'plt')}
     assert set(archive.namelist()) == expected
+    revised = set()
     for original in json.loads(sys.argv[4]):
         name = Path(original['name'])
         ext = name.suffix.lower()
         if ext in ('.hit', '.plt', '.idf'):
             delivered = idf if ext == '.idf' else f'{stem}/{stem}_Sht_{pages[name.stem.casefold()]}{ext}'
-            assert hashlib.sha256(archive.read(delivered)).hexdigest() == original['sha256'], delivered
+            payload = archive.read(delivered)
+            if hashlib.sha256(payload).hexdigest() != original['sha256']:
+                revised.add(delivered)
+                if ext == '.hit':
+                    assert hashlib.sha256(payload[:original['size']]).hexdigest() == original['sha256'], delivered
     if len(sys.argv) > 5:
-        before = parse_idf(archive.read(idf))
-        after = parse_idf(Path(sys.argv[5]).read_bytes())
+        assert archive.read(idf) == Path(sys.argv[5]).read_bytes()
+        after = parse_idf(archive.read(idf))
         cuts = json.loads(sys.argv[6])
-        assert sum(p.kind == 'weld' for p in after.components) - sum(p.kind == 'weld' for p in before.components) == len(cuts)
-        for name in (name for name in expected if name.endswith('.hit')):
-            assert all(('WELD_' + cut).encode('ascii') not in archive.read(name) for cut in cuts)
+        assert all('WELD_' + cut in after.locators for cut in cuts)
+        assert all(sum(('WELD_' + cut).encode('ascii') in archive.read(name)
+                       for name in expected if name.endswith('.hit')) == 1 for cut in cuts)
+        assert revised == {idf, f'{stem}/{stem}_Sht_1.hit', f'{stem}/{stem}_Sht_1.plt'}, revised
+    else:
+        assert not revised, revised
 `
   execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),
     ['-B', '-c', script, delivery, job.name, JSON.stringify(job.pages), JSON.stringify(job.inputs),
@@ -276,16 +284,26 @@ test('an older IDF-only backend is rejected before synchronization can overwrite
   expect(pulls).toEqual([])
 })
 
-test('native 100-C-12 stock cuts use leaders on unchanged PLT while manual numbering is preserved',async({page,request},info)=>{
+test('native 100-C-12 stock cuts edit the original sheet and preserve manual numbering',async({page,request},info)=>{
   test.skip(process.env.PDMS_ISO_NATIVE_TEST!=='1','Native PDMS is opt-in for this local integration test')
   test.setTimeout(180_000)
-  const profile=await(await request.post('/api/profiles',{data:{name:`本地切管-${Date.now()}`,drawing_template:'standard-a3',rules:{cs_length_m:6,ss_length_m:6}}})).json()
+  const profile=await(await request.post('/api/profiles',{data:{name:`本地切管-${Date.now()}`,drawing_template:'standard-a3',rules:{stock_by_dn:{threshold_dn:50,small_length_m:6,large_length_m:6}}}})).json()
   const project=await(await request.post('/api/projects',{data:{name:`C12工作模型-${Date.now()}`,profile_id:profile.id,pdms_source:{project:'SAM',mdb:'/SAMPLE',user:'SYSTEM'}}})).json()
   const source=await(await request.post(`/api/projects/${project.id}/pdms/read`,{timeout:90_000})).json()
   const pipe=source.items.find((row:{name:string})=>row.name==='/100-C-12');expect(pipe).toBeTruthy()
   const result=await(await request.post(`/api/projects/${project.id}/pdms/pull`,{data:{refs:[pipe.ref]},timeout:120_000})).json()
   expect(result.failed).toEqual([]);expect(result.items).toHaveLength(1)
-  let job=await(await request.get(`/api/jobs/${result.items[0].id}`)).json()
+  const pipelineId = result.items[0].id
+  const operation = await request.post('/api/workspace/operations', {data: {
+    scope: {project_id: project.id, kind: 'pipelines', job_ids: [pipelineId]}, action: 'segment',
+  }})
+  expect(operation.status()).toBe(202)
+  const operationId = (await operation.json()).id
+  await expect.poll(async () => {
+    const state = await (await request.get(`/api/workspace/operations/${operationId}`)).json()
+    return state.progress.success
+  }).toBe(1)
+  let job=await(await request.get(`/api/jobs/${pipelineId}`)).json()
   expect(job.material_issues).toEqual([]);expect(job.pipe_cuts.count).toBe(2);expect(job.pipe_cuts.pending).toBe(false)
   const original=job.inputs
   const cutting=await request.get(`/api/jobs/${job.id}/working-idf`);expect(cutting.ok()).toBe(true)
@@ -299,7 +317,7 @@ test('native 100-C-12 stock cuts use leaders on unchanged PLT while manual numbe
   expect((await request.post(`/api/tasks/${task.id}/draw`,{data:{revision:task.revision}})).ok()).toBe(true)
   await expect.poll(async()=>(await(await request.get(`/api/jobs/${job.id}`)).json()).status,{timeout:120_000}).not.toMatch(/^(queued|parsing|restoring|rendering)$/)
   job=await(await request.get(`/api/jobs/${job.id}`)).json()
-  expect(job.result,job.error).toBeTruthy();expect(job.result.pipe_cuts).toEqual({count:2,native:false})
+  expect(job.result,job.error).toBeTruthy();expect(job.result.pipe_cuts,job.warnings.join('\n')).toEqual({count:2,native:true})
   expect(job.engine_attempted).not.toBe(true);expect(job.pipe_cuts.pending).toBe(false);expect(job.inputs).toEqual(original)
   expect(job.welds.find((row:{weld_id:string})=>row.weld_id===cut.weld_id).number).toBe('C12-CUT')
   expect(job.welds.find((row:{weld_id:string})=>row.weld_id===normal.weld_id).number).toBe('C12-MANUAL')
@@ -314,11 +332,13 @@ test('native 100-C-12 stock cuts use leaders on unchanged PLT while manual numbe
   await page.getByRole('row').filter({has:page.getByText(project.name,{exact:true})}).getByRole('button',{name:'维护目录',exact:true}).click()
   await page.getByRole('button',{name:'SITE STABILIZER',exact:true}).click();await page.getByRole('button',{name:'ZONE PIPES',exact:true}).click()
   await page.getByRole('button',{name:'100-C-12',exact:true}).click()
-  await expect(page.locator('.job-context')).toContainText('沿用 PDMS 原生图纸');await expect(page.locator('.job-context')).toContainText('2 个切管口 · 仅引线标注，PLT 底图不变')
+  await expect(page.locator('.job-context')).toContainText('沿用 PDMS 原生图纸');await expect(page.locator('.job-context')).toContainText('2 个切管口 · 已写入交付文件')
   await expect(page.getByRole('link',{name:'下载切管 IDF',exact:true})).toBeVisible()
   await expect(page.getByText('材质尚未通过分段校验',{exact:true})).toHaveCount(0)
   await page.getByRole('tab',{name:'图纸预览',exact:true}).click()
-  await expect(page.getByRole('img',{name:/100-C-12 第 1 页焊口标注图/})).toBeVisible()
+  const preview = page.getByRole('img',{name:/100-C-12 第 1 页焊口标注图/})
+  await expect(preview).toBeVisible()
+  await expect.poll(() => preview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
   await expect(page.getByRole('button',{name:'100-C-12',exact:true})).toBeVisible()
   await page.screenshot({path:info.outputPath('c12-plt-underlay.png')})
   await fs.writeFile(info.outputPath('c12-proof.json'),JSON.stringify({result:job.result,cut_ids:cuts.map((row:{weld_id:string})=>row.weld_id)},null,2))

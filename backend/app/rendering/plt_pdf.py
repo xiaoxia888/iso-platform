@@ -5,9 +5,9 @@ PT = 72/25.4
 STROKE_MM = .09
 
 
-def draw_plt_base(page, plot):
+def draw_plt_base(page, plot, *, stroke_mm=STROKE_MM):
     stream = io.StringIO()
-    stream.write(f'q\n0 G\n{STROKE_MM*PT:.6f} w\n')
+    stream.write(f'q\n0 G\n{stroke_mm*PT:.6f} w\n')
     last = None
     coordinates = {}
 

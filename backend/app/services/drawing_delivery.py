@@ -62,9 +62,10 @@ def write_delivery(root, target, jobs):
                 folder = reserve_folder(stem, parent)
                 artifact = Path(job['artifact_dir'])
                 bundle = Path(job['bundle_dir'])
-                # Paired drawings reference the uploaded IDF geometry.
-                # Engine-generated drawings use the IDF containing the actual cuts.
-                idf = Path(root) / 'jobs' / job['id'] / 'source.idf' if job['mode'] == 'paired' else artifact / 'drawing.idf'
+                edits = artifact/'paired-cuts'
+                # The cut IDF is delivered only with the matching revised plots and references.
+                idf = (Path(root)/'jobs'/job['id']/'source.idf'
+                       if job['mode'] == 'paired' and not edits.is_dir() else artifact/'drawing.idf')
                 archive.write(idf, f'{folder}/{stem}.idf')
                 paired = {(path.stem.casefold(), path.suffix.casefold()): path for path in bundle.iterdir()
                           if path.is_file() and path.suffix.lower() in {'.plt', '.hit'}}
@@ -78,6 +79,9 @@ def write_delivery(root, target, jobs):
                         source = paired.get((page['stem'].casefold(), suffix))
                         if source is None:
                             raise InputError(f'{job["name"]} 第 {page["number"]} 页缺少 {suffix[1:].upper()} 文件。')
+                        edited = edits/source.name
+                        if edited.is_file():
+                            source = edited
                         archive.write(source, f'{folder}/{stem}_Sht_{page["number"]}{suffix}')
         staged.replace(target)
     finally:

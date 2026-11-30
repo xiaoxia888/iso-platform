@@ -36,6 +36,8 @@ class PairedUnderlayTests(TestCase):
         self.assertEqual(saved['bundle_dir'],str(directory));self.assertFalse(saved.get('engine_attempted'))
         self.assertEqual(saved['welds'][0]['number'],'KEEP-88');self.assertEqual(saved['welds'][0]['classification'],'field')
         self.assertEqual(saved['result']['pipe_cuts'],{'count':2,'native':False})
+        self.assertTrue(saved['result']['incomplete'])
+        self.assertTrue(any('原图切管尺寸和切管表待复核' in warning for warning in saved['warnings']))
         self.assertEqual(original,{path.name:path.read_bytes() for path in directory.iterdir()})
         with zipfile.ZipFile(self.service.artifact(self.key,'delivery.zip')) as archive:
             for name, value in original.items():

@@ -4,7 +4,7 @@ import struct
 from app.domain.models import InputError, Plot
 
 
-def parse_plt(data: bytes) -> Plot:
+def parse_plt(data: bytes, *, stroke=None) -> Plot:
     if len(data) < 22 or len(data) % 2 or len(data) > 80*1024*1024:
         raise InputError('PLT 长度无效，当前仅支持 PDMS 原生二进制 PLT。')
     words = struct.unpack(f'>{(len(data)-16)//2}H', data[16:])
@@ -62,6 +62,8 @@ def parse_plt(data: bytes) -> Plot:
             path = [tuple(value/10 for value in point)]
         elif draw and old != point:
             a, b = tuple(value/10 for value in old), tuple(value/10 for value in point)
+            if stroke is not None:
+                stroke(location, 16+2*index, a, b, point)
             if not path:
                 path = [a]
             path.append(b)

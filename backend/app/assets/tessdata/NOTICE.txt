@@ -1,0 +1,3 @@
+English language data from Tesseract tessdata_fast 4.1.0.
+https://github.com/tesseract-ocr/tessdata_fast/tree/4.1.0
+Distributed under the Apache License, Version 2.0. See LICENSE in this directory.

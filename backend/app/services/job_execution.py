@@ -19,6 +19,7 @@ from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
 from app.services.prefabrication import public_report
 from app.services.drawing_delivery import DELIVERY_FORMAT, write_delivery
+from app.services.paired_cut_drawing import CUT_REVIEW_PREFIX, OLD_PAIRED_CUT_WARNING, build_paired_cut_edits
 
 
 def record_event(job, message):
@@ -64,8 +65,21 @@ def render_job(service, job, renderer):
     if enabled and not job['welds'] and not any(row.get('location') for row in enabled):
         raise InputError('启用的专项标注全部未定位，请先在元件表中核对定位。')
     directory = service.store.directory(job['id'])
-    _, sheets = service.load(job)
+    model, sheets = service.load(job)
     destination = directory/'outputs'/f'r{job["revision"]}-{uuid.uuid4().hex[:8]}'
+    cut_rows = pipe_cut_rows(job['welds'])
+    edited_files, drawing_pieces = {}, []
+    cut_review = ''
+    if job['mode'] == 'paired' and cut_rows:
+        job['warnings'] = [warning for warning in job['warnings']
+                           if warning != OLD_PAIRED_CUT_WARNING and not warning.startswith(CUT_REVIEW_PREFIX)]
+        try:
+            sheets, edited_files, drawing_pieces = build_paired_cut_edits(
+                model, sheets, job['welds'], cut_rows, job['bundle_dir'])
+        except InputError as error:
+            cut_review = CUT_REVIEW_PREFIX + str(error)
+            job['warnings'].append(cut_review)
+            record_event(job, cut_review)
     snapshot = {'pipeline': job['name'], 'job_id': job['id'], 'revision': job['revision'],
                 'drawing_template': drawing_template(job.get('drawing_template','source')) if job['mode']=='restore' else None,
                 'layout_source':('pdms-native-plt' if job.get('source_origin',{}).get('kind')=='pdms' else 'uploaded-plt') if job['mode']=='paired' else 'pdms-rendered',
@@ -80,16 +94,25 @@ def render_job(service, job, renderer):
                 'weld_table_sha256': hashlib.sha256(json.dumps(job['welds'], sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                 'created_at': timestamp()}
     result = renderer(sheets, deepcopy(job['welds']), destination, snapshot)
-    result['incomplete']=result['annotated']<len(active_welds) or result.get('component_annotations',0)<len(enabled)
+    result['incomplete'] = (bool(cut_review) or result['annotated'] < len(active_welds)
+                            or result.get('component_annotations', 0) < len(enabled))
     if active_welds and not result['annotated']:
         raise InputError('焊口未能排布到图纸上，未发布空标注结果，请检查图幅和定位。')
     source = (directory/'source.idf').read_bytes()
     modified, _, _, _ = embed_pipe_cuts(source, parse_idf(source), job['welds'])
     (destination/'drawing.idf').write_bytes(modified)
+    if edited_files:
+        edited_bundle = destination/'paired-cuts'
+        edited_bundle.mkdir()
+        for name, contents in edited_files.items():
+            (edited_bundle/name).write_bytes(contents)
     cuts = [dict(weld_id=row['weld_id'], number=row['number'], classification=row['classification'],
-                 xyz_mm=row['xyz_mm'], reference='WELD_'+row['weld_id']) for row in pipe_cut_rows(job['welds'])]
+                 xyz_mm=row['xyz_mm'], reference='WELD_'+row['weld_id']) for row in cut_rows]
     cut_report = {'protocol':CUT_PROTOCOL, 'welds':cuts,
-                  'native_files_contain_cuts':not cuts or (job['mode']=='restore' and native_cuts_match(job))}
+                  'native_files_contain_cuts': bool(edited_files) or not cuts or
+                  (job['mode'] == 'restore' and native_cuts_match(job))}
+    if drawing_pieces:
+        cut_report['drawing_pieces'] = drawing_pieces
     (destination/'pipe-cuts.json').write_text(json.dumps(cut_report, ensure_ascii=False, indent=2),encoding='utf-8')
     result['files'].extend(['drawing.idf','pipe-cuts.json','delivery.zip'])
     result['pipe_cuts'] = {'count':len(cuts),'native':cut_report['native_files_contain_cuts']}

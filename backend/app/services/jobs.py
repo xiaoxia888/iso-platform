@@ -108,8 +108,10 @@ def public_job(job, detail=True):
     result['weld_columns'] = FIELDS
     result['location_update_required'] = bool(ends_missing_from_native_base(job) or branch_location_conflicts(job.get('welds', [])))
     cuts=pipe_cut_rows(job.get('welds',[]));located_cuts=sum(bool(row.get('location')) for row in cuts)
+    saved_cuts = (job.get('result') or {}).get('pipe_cuts', {})
     result['pipe_cuts'] = {'count':len(cuts),'located':located_cuts,'unlocated':len(cuts)-located_cuts,
-                          'native':not cuts or job['mode']=='restore' and native_cuts_match(job), 'pending':job['mode']=='restore' and not native_cuts_match(job)}
+                          'native':not cuts or (native_cuts_match(job) if job['mode']=='restore' else bool(saved_cuts.get('native'))),
+                          'pending':job['mode']=='restore' and not native_cuts_match(job)}
     if job.get('paired_input'):
         result['paired_input']=with_location_counts(job['paired_input'],job['welds'])
     if detail:
@@ -348,8 +350,6 @@ class Jobs:
         if unanchored:
             numbers = [row['number'] for row in welds if row['weld_id'] in unanchored]
             warnings.append('部分焊口缺少可靠的原生定位上下文，请复核图上位置：'+'、'.join(numbers[:12]))
-        if job['mode'] == 'paired' and pipe_cut_rows(welds):
-            warnings.append('PLT 配套路线保留原始底图；分段焊口仅以引线和编号标注，原始 PLT／HIT 不变。')
         if job['mode']=='paired':
             job['paired_input']=paired_input_report(model,sheets,welds)
             warnings.extend(paired_input_warnings(job['paired_input']))

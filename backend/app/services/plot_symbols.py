@@ -45,7 +45,7 @@ def plate_faces(plot):
     return result
 
 
-def native_weld_symbols(plot):
+def native_weld_symbols(plot, *, capture_paths=False):
     results = {}
     for index, path in enumerate(plot.paths):
         for begin in range(max(0, len(path)-13)):
@@ -55,7 +55,10 @@ def native_weld_symbols(plot):
             width = max(p[0] for p in points)-min(p[0] for p in points)
             height = max(p[1] for p in points)-min(p[1] for p in points)
             if 0.4 < width < 3.5 and 0.4 < height < 3.5:
-                results[point_key(points[0])] = {'point': points[0], 'kind': 'native-butt-symbol'}
+                symbol = {'point': points[0], 'kind': 'native-butt-symbol'}
+                if capture_paths:
+                    symbol['paths'] = [points]
+                results[point_key(points[0])] = symbol
         # Some writers start the hatch before lifting the pen after the outline.
         outline = path[:7]
         if len(outline) == 7 and outline[0] == outline[-1] and len(set(outline)) == 6:
@@ -67,8 +70,16 @@ def native_weld_symbols(plot):
                          and abs(other[0][1]-other[-1][1]) < .12]
                 if len(fills) >= 4:
                     center = ((left+right)/2, (bottom+top)/2)
-                    results[point_key(center)] = {'point': center, 'kind': 'native-filled-butt-symbol',
-                                                  'bounds': (left, bottom, right, top)}
+                    symbol = {'point': center, 'kind': 'native-filled-butt-symbol',
+                              'bounds': (left, bottom, right, top)}
+                    if capture_paths:
+                        pen = list(outline)
+                        for x, y in path[7:]:
+                            if not (left-.1 <= x <= right+.1 and bottom-.1 <= y <= top+.1):
+                                break
+                            pen.append((x, y))
+                        symbol['paths'] = [pen, *fills]
+                    results[point_key(center)] = symbol
         for begin in range(max(0, len(path)-5)):
             points = path[begin:begin+6]
             if points[0] != points[-1] or len(set(points)) != 5 or index+1 >= len(plot.paths):
@@ -111,7 +122,7 @@ def dashed_socket_symbols(plot):
             break
 
 
-def has_dashed_butt_outline(plot, center):
+def dashed_butt_paths(plot, center):
     """Check short, consecutive pen dashes around a proven pipe endpoint."""
     def local(path):
         return 2 <= len(path) <= 3 and all(math.dist(point, center) <= 1.8 for point in path)
@@ -120,7 +131,7 @@ def has_dashed_butt_outline(plot, center):
         if not local(path):
             continue
         contour = list(path)
-        for following in plot.paths[index+1:index+13]:
+        for end, following in enumerate(plot.paths[index+1:index+13], index+1):
             if not local(following) or not .12 <= math.dist(contour[-1], following[0]) <= .5:
                 break
             contour.extend(following)
@@ -130,7 +141,11 @@ def has_dashed_butt_outline(plot, center):
             width, height = max(xs)-min(xs), max(ys)-min(ys)
             middle = (min(xs)+width/2, min(ys)+height/2)
             if .8 <= width <= 3.5 and .8 <= height <= 3.5 and math.dist(middle, center) <= .16:
-                return True
+                return plot.paths[index:end+1]
             break
-    return False
+    return []
+
+
+def has_dashed_butt_outline(plot, center):
+    return bool(dashed_butt_paths(plot, center))
 

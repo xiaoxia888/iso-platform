@@ -88,6 +88,16 @@ class Sheet:
     base_pdf: str = ''
     pdf_offset: Point2 = (0., 0.)
     pdf_page: int = 0
+    plot_patch: PlotPatch | None = None
+
+
+@dataclass
+class PlotPatch:
+    added: list[list[Point2]] = field(default_factory=list)
+    removed: set[tuple[Point2, Point2]] = field(default_factory=set)
+    text_masks: list[list[Point2]] = field(default_factory=list)
+    text_boxes: list[tuple[float, float, float, float]] = field(default_factory=list)
+    weld_leader_directions: dict[Point2, Point2] = field(default_factory=dict)
 
 
 class InputError(ValueError):

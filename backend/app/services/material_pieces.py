@@ -22,6 +22,7 @@ class MaterialPiece:
     quantity: int | float
     unit: str
     split_weld_ids: tuple[str, ...] = ()
+    ends_mm: tuple[tuple[float, ...], tuple[float, ...]] | None = None
 
 
 def material_inventory(model, welds, *, cuts=()):
@@ -31,16 +32,16 @@ def material_inventory(model, welds, *, cuts=()):
     occurrences = Counter()
     references = {}
 
-    def piece(physical_key, part, code, shape, quantity, unit, split_weld_ids=()):
+    def piece(physical_key, part, code, shape, quantity, unit, split_weld_ids=(), ends_mm=None):
         signature = stable_id(code, part.kind, part.skey, part.bore, shape)
         native = (part.reference, signature, quantity) if NATIVE_REFERENCE.fullmatch(part.reference) else None
         if native in references:
-            return MaterialPiece(physical_key, references[native], part, code, quantity, unit, split_weld_ids)
+            return MaterialPiece(physical_key, references[native], part, code, quantity, unit, split_weld_ids, ends_mm)
         occurrences[signature] += 1
         key = f'{signature}:{occurrences[signature]}'
         if native:
             references[native] = key
-        return MaterialPiece(physical_key, key, part, code, quantity, unit, split_weld_ids)
+        return MaterialPiece(physical_key, key, part, code, quantity, unit, split_weld_ids, ends_mm)
 
     skip_gasket_fasteners = False
     for part in model.components:
@@ -57,12 +58,13 @@ def material_inventory(model, welds, *, cuts=()):
             length = math.dist(start, end)
             boundaries = tube_boundaries(group, geometry_welds)
             for interval in pairwise(sorted(boundaries)):
-                points = tuple(point_key(tuple(a + (b - a) * fraction for a, b in zip(start, end)))
-                               for fraction in interval)
+                ends_mm = tuple(tuple(a + (b - a) * fraction for a, b in zip(start, end))
+                                for fraction in interval)
+                points = tuple(point_key(point) for point in ends_mm)
                 if points[0] != points[1]:
                     left, right = interval
                     yield piece(tube_piece_key(part, group, interval), part, code, points,
-                                length * (right - left), '米', (*boundaries[left], *boundaries[right]))
+                                length * (right - left), '米', (*boundaries[left], *boundaries[right]), ends_mm)
             continue
         quantity, unit = 1, '个'
         if part.kind == 'bolt':

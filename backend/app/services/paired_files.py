@@ -25,7 +25,7 @@ def restore_source_underlay(service, job):
     job['revision']+=1
     job.update(status='ready',error='')
     job['events'].append({'time':timestamp(),
-        'message':'已恢复原始同步 PLT 底图；切管焊口仅以引线标注，编号与分类保留。'})
+        'message':'已恢复原始 PLT 图页，保留焊口编号与分类。'})
     return True
 
 

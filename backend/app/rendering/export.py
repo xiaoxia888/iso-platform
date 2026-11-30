@@ -11,6 +11,7 @@ import pymupdf
 from app.rendering.layout import place_labels
 from app.rendering.fonts import LABEL_SIZE_MM, label_font, label_metrics
 from app.rendering.native_pdf import draw_pdf_base, svg_pdf_base
+from app.rendering.plt_edits import pdf_edit_overlay, svg_edit_overlay
 from app.rendering.plt_pdf import draw_plt_base
 from app.domain.weld_table import FIELDS, counted_welds, is_cross_line_supplement, table_cells
 from app.domain.location_state import effective_location_status,location_notes
@@ -107,7 +108,9 @@ def svg_document(sheet, placements=()):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {plot.width_mm} {plot.height_mm}" width="{plot.width_mm}mm" height="{plot.height_mm}mm">'
             '<rect width="100%" height="100%" fill="white"/>'
             '<g fill="none" stroke="#111827" stroke-width="0.09" stroke-linecap="round" stroke-linejoin="round">'
-            + ''.join(paths)+'</g>'+(svg_pdf_base(sheet) if sheet.base_pdf else '')+''.join(leaders)+''.join(labels)+'</svg>')
+            + ''.join(paths)+'</g>'+(svg_pdf_base(sheet) if sheet.base_pdf else '')
+            +(svg_edit_overlay(sheet) if sheet.base_pdf and sheet.plot_patch else '')
+            +''.join(leaders)+''.join(labels)+'</svg>')
 
 
 def render_drawings(sheets, welds, output: Path, snapshot):
@@ -127,6 +130,8 @@ def render_drawings(sheets, welds, output: Path, snapshot):
         page = document.new_page(width=sheet.plot.width_mm*PT, height=sheet.plot.height_mm*PT)
         if sheet.base_pdf:
             draw_pdf_base(page, sheet)
+            if sheet.plot_patch:
+                pdf_edit_overlay(page, sheet)
             page_audit['base_text_spans'] = len(page.get_texttrace())
         else:
             draw_plt_base(page, sheet.plot)
