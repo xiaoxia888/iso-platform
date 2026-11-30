@@ -1,5 +1,6 @@
 """Native restoration and drawing exports reused by single and batch actions."""
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -15,11 +16,18 @@ from app.domain.templates import drawing_template
 from app.services.storage import timestamp
 from app.services.weld_checks import branch_location_conflicts
 from app.engines.pipe_cuts import CUT_PROTOCOL, embed_pipe_cuts, native_cuts_match, pipe_cut_rows
+from app.engines.idf_format import normalize_working_geometry
 from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
 from app.services.prefabrication import public_report
 from app.services.drawing_delivery import DELIVERY_FORMAT, write_delivery
-from app.services.paired_cut_drawing import CUT_REVIEW_PREFIX, OLD_PAIRED_CUT_WARNING, build_paired_cut_edits
+from app.services.cut_table import verified_printed_table
+from app.services.paired_cut_drawing import (AUXILIARY_TABLE_WARNING, CUT_REVIEW_PREFIX,
+                                            OLD_PAIRED_CUT_WARNING, build_paired_cut_edits)
+from app.services.paired_cut_table import add_unread_rows, read_cut_rows
+
+
+CUT_TABLE_REVIEW = '图纸切管表未能完整核对，平台和导出表暂按 IDF 的各段净长列出。'
 
 
 def record_event(job, message):
@@ -52,6 +60,38 @@ def restore_job(service, job, engine):
     return job
 
 
+def verified_native_cut_table(model, job, sheets):
+    inch_bore = model.bore_unit == 'inch-sixteenths'
+
+    def read(sheet):
+        try:
+            return read_cut_rows(sheet, [], inch_hint=inch_bore)
+        except InputError:
+            # A continuation sheet can have no cut list.
+            return []
+
+    def verify(readings):
+        rows = [row.published(page) for page, group in readings.items() for row in group]
+        return verified_printed_table(model, job, rows)
+
+    pdf_rows = {sheet.number: read(sheet) for sheet in sheets}
+    verified = verify(pdf_rows)
+    if verified or not any(sheet.base_pdf for sheet in sheets):
+        return verified
+
+    # The matching PLT preserves the printed digit strokes when a PDF text
+    # reading attaches digits to another row or misreads a nominal size.
+    plot_rows = {sheet.number: read(replace(sheet, base_pdf='')) if sheet.base_pdf else pdf_rows[sheet.number]
+                 for sheet in sheets}
+    if verified := verify(plot_rows):
+        return verified
+    for page, rows in plot_rows.items():
+        by_piece = {row.number: row for row in rows}
+        add_unread_rows(by_piece, pdf_rows[page])
+        plot_rows[page] = list(by_piece.values())
+    return verify(plot_rows)
+
+
 def render_job(service, job, renderer):
     active_welds=[row for row in job['welds'] if row.get('number')]
     if branch_location_conflicts(active_welds):
@@ -68,18 +108,30 @@ def render_job(service, job, renderer):
     model, sheets = service.load(job)
     destination = directory/'outputs'/f'r{job["revision"]}-{uuid.uuid4().hex[:8]}'
     cut_rows = pipe_cut_rows(job['welds'])
-    edited_files, drawing_pieces = {}, []
+    edited_files, drawing_pieces, printed_rows, omitted_rows = {}, [], [], []
     cut_review = ''
+    job['warnings'] = [warning for warning in job['warnings']
+                       if warning not in {OLD_PAIRED_CUT_WARNING, CUT_TABLE_REVIEW, AUXILIARY_TABLE_WARNING}
+                       and not warning.startswith(CUT_REVIEW_PREFIX)]
     if job['mode'] == 'paired' and cut_rows:
-        job['warnings'] = [warning for warning in job['warnings']
-                           if warning != OLD_PAIRED_CUT_WARNING and not warning.startswith(CUT_REVIEW_PREFIX)]
         try:
-            sheets, edited_files, drawing_pieces = build_paired_cut_edits(
+            sheets, edited_files, drawing_pieces, printed_rows, omitted_rows = build_paired_cut_edits(
                 model, sheets, job['welds'], cut_rows, job['bundle_dir'])
         except InputError as error:
             cut_review = CUT_REVIEW_PREFIX + str(error)
             job['warnings'].append(cut_review)
             record_event(job, cut_review)
+        if omitted_rows and AUXILIARY_TABLE_WARNING not in job['warnings']:
+            job['warnings'].append(AUXILIARY_TABLE_WARNING)
+            record_event(job, AUXILIARY_TABLE_WARNING)
+        printed_rows = verified_printed_table(model, job, printed_rows) if printed_rows else []
+    elif cut_rows and native_cuts_match(job):
+        printed_rows = verified_native_cut_table(model, job, sheets)
+    if cut_rows and not cut_review and not printed_rows:
+        job['warnings'].append(CUT_TABLE_REVIEW)
+        record_event(job, CUT_TABLE_REVIEW)
+        if job['mode'] == 'paired':
+            cut_review = CUT_TABLE_REVIEW
     snapshot = {'pipeline': job['name'], 'job_id': job['id'], 'revision': job['revision'],
                 'drawing_template': drawing_template(job.get('drawing_template','source')) if job['mode']=='restore' else None,
                 'layout_source':('pdms-native-plt' if job.get('source_origin',{}).get('kind')=='pdms' else 'uploaded-plt') if job['mode']=='paired' else 'pdms-rendered',
@@ -93,6 +145,8 @@ def render_job(service, job, renderer):
                 'component_numbering':job.get('component_numbering',{}),'component_objects':deepcopy(job.get('component_objects',[])),
                 'weld_table_sha256': hashlib.sha256(json.dumps(job['welds'], sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
                 'created_at': timestamp()}
+    if cut_review:
+        snapshot['cut_drawing_review'] = cut_review
     result = renderer(sheets, deepcopy(job['welds']), destination, snapshot)
     result['incomplete'] = (bool(cut_review) or result['annotated'] < len(active_welds)
                             or result.get('component_annotations', 0) < len(enabled))
@@ -100,6 +154,7 @@ def render_job(service, job, renderer):
         raise InputError('焊口未能排布到图纸上，未发布空标注结果，请检查图幅和定位。')
     source = (directory/'source.idf').read_bytes()
     modified, _, _, _ = embed_pipe_cuts(source, parse_idf(source), job['welds'])
+    modified, _ = normalize_working_geometry(modified)
     (destination/'drawing.idf').write_bytes(modified)
     if edited_files:
         edited_bundle = destination/'paired-cuts'
@@ -113,9 +168,15 @@ def render_job(service, job, renderer):
                   (job['mode'] == 'restore' and native_cuts_match(job))}
     if drawing_pieces:
         cut_report['drawing_pieces'] = drawing_pieces
+    if printed_rows:
+        cut_report['table_rows'] = printed_rows
+    if omitted_rows:
+        cut_report['omitted_auxiliary_rows'] = omitted_rows
     (destination/'pipe-cuts.json').write_text(json.dumps(cut_report, ensure_ascii=False, indent=2),encoding='utf-8')
     result['files'].extend(['drawing.idf','pipe-cuts.json','delivery.zip'])
     result['pipe_cuts'] = {'count':len(cuts),'native':cut_report['native_files_contain_cuts']}
+    if printed_rows:
+        result['pipe_cuts']['verified_table'] = True
     write_delivery(service.store.root, destination/'delivery.zip', [dict(job, artifact_dir=str(destination))])
     result['delivery_format'] = DELIVERY_FORMAT
     job.update(artifact_dir=str(destination), artifacts=result['files'], result=result,

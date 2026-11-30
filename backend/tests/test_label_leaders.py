@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 
 import pymupdf
 
-from app.domain.models import Plot, Sheet
+from app.domain.models import Plot, PlotPatch, Sheet
 from app.rendering.export import PT, render_drawings
 from app.rendering.layout import overlaps, place_labels
 from app.rendering.leaders import leaders_conflict, segment_hits_box
@@ -109,6 +109,29 @@ class LabelLeaderTests(unittest.TestCase):
         self.assertEqual(placement['root'], [50., 50.])
         self.assertFalse(placement['leader_text_overlap'])
         self.assertFalse(segment_hits_box(placement['leader'], text_box, .25))
+
+    def test_native_stock_cut_searches_between_compact_leaders_blocked_by_text(self):
+        root = (50., 50.)
+        text_boxes = []
+        for direction in range(12):
+            angle = math.tau*direction/12
+            x, y = 50.+8*math.cos(angle), 50.+8*math.sin(angle)
+            text_boxes.append((x-.5, y-.5, x+.5, y+.5))
+        sheet = Sheet(1, 'test', Plot(100., 100., [], [], 0, text_boxes=text_boxes), [])
+        placement, = place_labels(sheet, [dict(weld('5', root, 'bw'), source='split')])
+        self.assertEqual(placement['root'], list(root))
+        self.assertFalse(placement['leader_text_overlap'])
+
+    def test_paired_stock_cut_avoids_pen_text_when_its_bounding_box_contains_the_anchor(self):
+        root = (50., 50.)
+        strokes = [((43.5, 53.), (46., 55.)), ((52., 44.), (55., 47.))]
+        plot = Plot(100., 100., [], strokes, 0, text_boxes=[(43., 43., 57., 57.)])
+        sheet = Sheet(1, 'test', plot, [], plot_patch=PlotPatch())
+        placement, = place_labels(sheet, [dict(weld('5', root, 'bw'), source='split')])
+
+        self.assertEqual(placement['root'], list(root))
+        self.assertFalse(placement['leader_text_overlap'])
+        self.assertFalse(any(leaders_conflict(placement['leader'], stroke) for stroke in strokes))
 
     def test_unplaceable_label_does_not_break_later_labels_or_other_pages(self):
         rows = [weld('X'*100, (50., 50.)), weld('OK', (50., 50.)), weld('PAGE2', (30., 30.))]

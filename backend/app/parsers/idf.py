@@ -13,7 +13,7 @@ from app.parsers.idf_fields import integer_fields,component_fields,validate_symb
 STARTS = {30: ('bend', {31}), 35: ('elbow', {36}), 40: ('olet', {41, 42}),
           45: ('tee', {46, 47}), 50: ('cross', {51, 52, 53}),
           70: ('elbow', {71, 72}), 90: ('instrument', {91, 92, 93}),
-          95: ('misc', {96})}
+          95: ('misc', {96}), 136: ('misc', {137})}
 KINDS = {55: 'reducer', 100: 'pipe', 101: 'pipe', 102: 'closure', 105: 'flange', 106: 'flange',
          107: 'flange', 110: 'gasket', 115: 'bolt', 120: 'weld', 125: 'cap',
          126: 'coupling', 127: 'union', 130: 'valve', 150: 'support'}

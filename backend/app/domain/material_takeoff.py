@@ -7,6 +7,7 @@ from app.domain.geometry import point_key
 
 NON_MATERIAL_FLAGS = {'1100000', '1200000'}
 NO_MATERIAL_ATTRIBUTE = re.compile(r'\bneedbom\s*[:=]\s*(?:false|0)\b', re.I)
+TAGGED_FITTING = re.compile(r'[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+', re.I)
 
 
 def excluded_from_materials(part):
@@ -19,7 +20,13 @@ def excluded_from_materials(part):
 def billable_code(model, part):
     if excluded_from_materials(part):
         return ''
-    return ''.join(model.materials.get(part.material, {}).get('code', '').split())
+    # These IDF items are specified by tag in the EP3D takeoff. Their
+    # material record can describe a generic catalogue model shared by many.
+    code = ''.join(model.materials.get(part.material, {}).get('code', '').split())
+    tag = part.attributes.get('-22', '').strip()
+    if code and part.kind == 'misc' and part.skey.upper()[:2] in {'FA', 'FX'} and TAGGED_FITTING.fullmatch(tag):
+        return tag
+    return code
 
 
 def bolt_quantity(flags):

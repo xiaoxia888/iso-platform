@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from app.domain.models import Component,Pipeline,Plot,Sheet,Hit
 from app.services.split_locating import locate_splits
 from app.services.native_axis_anchors import support_controls
@@ -44,6 +45,42 @@ class SplitLocatingTests(unittest.TestCase):
         cut.update(location_status='ambiguous',location_candidates=[{'method':'native-weld-point-HIT','page':1},{'method':'native-weld-point-HIT','page':2}])
         locate_splits(model,[sheet],rows,continuous_axis)
         self.assertIsNone(cut['location']);self.assertEqual(len(cut['location_candidates']),2)
+
+    def test_two_original_continuation_leaders_bound_cuts_on_their_own_pages(self):
+        model, first, rows = self.fixture()
+        first.plot.segments = [((20, 20), (20, 80))]
+        first.plot.paths = [[(22, 79), (20, 80), (22, 81)], [(20, 80), (30, 80)]]
+        second = Sheet(2, 'b', Plot(100, 100,
+            [[(57, 49), (55, 50), (57, 51)], [(55, 50), (65, 50)]],
+            [((55, 50), (55, 94))], 0), [])
+        start, end, cut = rows
+        start.update(xyz_mm=(0, 0, 0))
+        end.update(xyz_mm=(0, 0, 4000), location={'page': 2, 'x_mm': 55, 'y_mm': 94})
+        cut.update(xyz_mm=(0, 0, 1500))
+        later = dict(cut, weld_id='LATER', xyz_mm=(0, 0, 3000))
+        with patch('app.services.native_coordinate_anchors.coordinate_caption', return_value={(0, 0, 2000)}):
+            locate_splits(model, [first, second], [*rows, later], continuous_axis)
+        self.assertEqual([(row['location']['page'], row['location']['y_mm']) for row in (cut, later)],
+                         [(1, 65.), (2, 72.)])
+        self.assertEqual(cut['location']['stock_controls'][-1]['xyz_mm'], (0., 0., 2000.))
+
+        cut['location'] = None
+        with patch('app.services.native_coordinate_anchors.coordinate_caption', side_effect=[{(0, 0, 2000)}, set()]):
+            locate_splits(model, [first, second], rows, continuous_axis)
+        self.assertIsNone(cut['location'])
+
+    def test_a_crossing_gap_does_not_remove_a_cut_on_the_visible_tube(self):
+        model, sheet, rows = self.fixture()
+        rows[-1]['xyz_mm'] = (0, 0, 2500)
+        visible = [((20, 20), (20, 46.4)), ((20, 53.6), (20, 80))]
+        crossing = ((11, 50), (28, 50))
+        sheet.plot.segments = [*visible, crossing]
+        with patch('app.services.split_locating.tube_strokes', return_value=[*visible, crossing]):
+            locate_splits(model, [sheet], rows, continuous_axis)
+            self.assertEqual(rows[-1]['location']['y_mm'], 65.)
+            rows[-1].update(location=None, xyz_mm=(0, 0, 2000))
+            locate_splits(model, [sheet], rows, continuous_axis)
+            self.assertIsNone(rows[-1]['location'])
 
     def test_support_bar_pair_supplies_a_control_without_creating_a_weld(self):
         model,sheet,rows=self.fixture();model.options[41]=3

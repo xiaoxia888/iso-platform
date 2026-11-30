@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from statistics import median
 
+from app.domain.geometry import segment_distance
 from app.domain.models import InputError
 
 
@@ -43,12 +44,14 @@ class NumericStyle:
         return result
 
 
-def word_bands(plot, word):
+def word_bands(plot, word, *, padding=.22, mixed=False):
     text = word.text
-    if not text or not set(text) <= NUMERIC_MARKS or not any(char.isdigit() for char in text):
+    if (not text.isascii() or not any(char.isdigit() for char in text)
+            or not all(char in NUMERIC_MARKS or (mixed and char in '+_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz')
+                       for char in text)):
         return None
     left, bottom, right, top = word.box
-    left, bottom, right, top = left-.22, bottom-.22, right+.22, top+.22
+    left, bottom, right, top = left-padding, bottom-padding, right+padding, top+padding
     strokes = []
     for a, b in plot.segments:
         x0, x1 = sorted((a[0], b[0]))
@@ -76,6 +79,41 @@ def word_bands(plot, word):
     return (height, base, bands)
 
 
+def matches_bands(text, ink, style):
+    if not ink or not set(text) <= style.glyphs.keys():
+        return False
+    height, base, bands = ink
+    for char, (left, right, lines) in zip(text, bands):
+        if not char.isdigit():
+            continue
+        glyph = style.glyphs[char]
+        if abs((right-left)/height-glyph.width) > .19:
+            return False
+        observed = [tuple(((x-left)/height, (y-base)/height) for x, y in line) for line in lines]
+        if not same_strokes(observed, glyph.paths, .17):
+            return False
+    return True
+
+
+def same_strokes(a, b, tolerance):
+    return all(min(segment_distance(point, *line)[0] for line in target) <= tolerance
+               for source, target in ((a, b), (b, a)) for path in source for point in path)
+
+
+def complete_number_style(style, others):
+    glyphs = dict(style.glyphs)
+    for other in others:
+        common = {char for char in style.glyphs.keys() & other.glyphs.keys() if char.isdigit()}
+        if len(common) >= 3 and all(
+            abs(style.glyphs[char].width-other.glyphs[char].width) <= .12
+            and same_strokes(style.glyphs[char].paths, other.glyphs[char].paths, .13) for char in common
+        ):
+            for char, shape in other.glyphs.items():
+                if char.isdigit():
+                    glyphs.setdefault(char, shape)
+    return NumericStyle(glyphs, style.height, style.spacing)
+
+
 def native_number_style(plot, table_words, page_words):
     observed = [(word, found) for word in table_words if (found := word_bands(plot, word))]
     if not observed:
@@ -84,13 +122,14 @@ def native_number_style(plot, table_words, page_words):
     spacing = []
     glyphs = {}
     known = {word for word, _ in observed}
-    extras = [(word, found) for word in page_words if word not in known and (found := word_bands(plot, word))]
+    extras = [(word, found) for word in page_words
+              if word not in known and (found := word_bands(plot, word, mixed=True))]
     for group in (observed, extras):
         for word, (size, base, bands) in sorted(group, key=lambda value: abs(value[1][0]-height)):
             if group is observed:
                 spacing.extend((after[0]-before[1])/size for before, after in zip(bands, bands[1:]))
             for char, (left, right, paths) in zip(word.text, bands):
-                if char not in glyphs:
+                if char in NUMERIC_MARKS and char not in glyphs:
                     strokes = tuple(tuple(((x-left)/size, (y-base)/size) for x, y in line) for line in paths)
                     glyphs[char] = Glyph((right-left)/size, strokes)
     if not spacing:

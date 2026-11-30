@@ -94,6 +94,54 @@ class PairedCutDrawingTests(unittest.TestCase):
         with self.assertRaisesRegex(InputError, '缺少可复用的同方向对接焊口符号'):
             cut_weld_paths(sheet, PaperAxis(*line), (70., 40.), marks)
 
+    def test_cuts_on_both_pages_share_one_stock_piece_across_the_continuation(self):
+        last = (6000, 0, 0)
+        model = idf([geometry(120, last, last, skey='BW'), text(-39, '1/2')], length=6000)
+
+        def butt(x, y):
+            return [tuple((x+a, y+b) for a, b in ((.8, 0), (.5, .6), (-.5, .6), (-.8, 0),
+                                                  (-.5, -.6), (.5, -.6), (.8, 0))),
+                    *[((x-.5, y+d), (x+.5, y+d)) for d in (-.4, -.2, .2, .4)]]
+
+        first = page_files(1, [((20, 80), (115, 80)), *butt(20, 80)],
+                           [(38, 82, '<1>')], b"20 80 =1/1 'WELD'\r\n")
+        second = page_files(2, [((20, 110), (185, 110)), *butt(185, 110)], [],
+                            b"185 110 =1/2 'WELD'\r\n")
+        table = page_files(3, [], [(198, 90, 'CUT PIPE LENGTH'), (190, 81, 'PIECE'),
+                                  (208, 81, 'CUT LENGTH'), (235, 81, 'N.S. (INS)'),
+                                  (191, 71, '<1>'), (208, 71, '6000'), (235, 71, '4'),
+                                  (208, 54, '23')])
+        with TemporaryDirectory() as directory:
+            service = Jobs(Path(directory), start_worker=False)
+            try:
+                key = service.create('paired', [('TEST.idf', model), *first, *second, *table],
+                                     rules=WeldRules(cs_length_m=2))['id']
+                segment(service, key)
+                service.number_welds_batch([key])
+                job = service.store.get(key)
+                cuts = sorted((row for row in job['welds'] if row['source'] == 'split'), key=lambda r: r['xyz_mm'])
+                for index, (row, x, y, boundary) in enumerate(zip(cuts, (83.3, 75.), (80., 110.), (115., 20.)), 1):
+                    row['location_status'] = 'manual'
+                    row['location'] = {'page': index, 'x_mm': x, 'y_mm': y, 'stock_controls': [
+                        {'xyz_mm': (3000., 0., 0.), 'x_mm': boundary, 'y_mm': y},
+                    ]}
+                service.store.save(job)
+                service.execute(key, 'draw')
+                job = service.store.get(key)
+                self.assertNotEqual(job['status'], 'failed', job['error'])
+                self.assertTrue(job['result']['pipe_cuts']['native'], job['warnings'])
+                self.assertTrue(job['result']['pipe_cuts']['verified_table'])
+                audit = json.loads(service.artifact(key, 'pipe-cuts.json').read_bytes())
+                self.assertEqual([(p['page'], p['table_page'], p['length_mm']) for p in audit['drawing_pieces']],
+                                 [(1, 3, 2000), (2, 3, 2000), (2, 3, 2000)])
+                with zipfile.ZipFile(service.artifact(key, 'delivery.zip')) as archive:
+                    for page, row in enumerate(cuts, 1):
+                        hits = parse_hit(archive.read(f'TEST/TEST_Sht_{page}.hit'))
+                        self.assertEqual([h.reference for h in hits if h.reference.startswith('WELD_')],
+                                         ['WELD_' + row['weld_id']])
+            finally:
+                service.close()
+
     def test_dimension_and_cut_list_can_be_on_separate_original_pages(self):
         last = (6000, 0, 0)
         model = idf([geometry(120, last, last, skey='BW'), text(-39, '1/2')], length=6000)
@@ -131,6 +179,12 @@ class PairedCutDrawingTests(unittest.TestCase):
             self.assertEqual([(p['page'], p['table_page'], p['length_mm']) for p in audit['drawing_pieces']],
                              [(1, 2, 2000)]*3)
             self.assertEqual([p['piece'] for p in audit['drawing_pieces']], ['<1>', '<2>', '<3>'])
+            from app.services.cut_table import cut_table_rows
+            self.assertTrue(job['result']['pipe_cuts']['verified_table'])
+            table = [row['cells'] for row in cut_table_rows(service, [job])]
+            self.assertEqual([(row['件号'], row['切割长度(mm)']) for row in table],
+                             [('1', 2000), ('2', 2000), ('3', 2000)])
+            self.assertTrue(all(row['备注'].startswith('分段焊口 ') for row in table))
             with zipfile.ZipFile(service.artifact(key, 'delivery.zip')) as archive:
                 self.assertEqual(archive.read('TEST/TEST_Sht_3.plt'), dict(untouched)['TEST_Sht_3.plt'])
                 self.assertTrue(archive.read('TEST/TEST_Sht_1.hit').startswith(original_hit))

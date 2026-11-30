@@ -153,3 +153,17 @@ class MaterialNumberingTests(TestCase):
                              for row in sheet.findall('{*}sheetData/{*}row')]
         excel_rows = [dict(zip(headers, row)) for row in values]
         self.assertEqual({row['材料编码']: (float(row['数量']), row['单位']) for row in excel_rows}, displayed)
+
+    def test_material_table_uses_catalogue_size_and_the_tag_of_an_angled_fitting(self):
+        source = idf([geometry(136, (5000, 0, 0), (5100, 0, 0), material=2, skey='FAFL'),
+                      geometry(137, (5100, 0, 0), (5100, 100, 0), material=2, skey='FAFL'),
+                      text(-22, 'SRB-21201')]).replace(b'PIPE CS BW', b'PIPE CS DN25')
+        material = [text(-20, 'FILTER'), text(-21, 'ANGLE FILTER'), geometry(999)]
+        source = source.replace(geometry(999).encode(), '\n'.join(material).encode())
+        key = self.import_idf('TEST', source)
+        response = self.client.get(f'/api/jobs/{key}/material-table')
+        self.assertEqual(response.status_code, 200, response.text)
+        rows = {row['cells']['材料编码']: row['cells'] for row in response.json()['items']}
+        self.assertEqual(set(rows), {'P-CS', 'SRB-21201'})
+        self.assertEqual(rows['P-CS']['公称直径'], 25)
+        self.assertEqual(rows['SRB-21201']['数量'], 1)

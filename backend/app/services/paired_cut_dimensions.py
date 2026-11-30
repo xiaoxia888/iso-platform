@@ -1,12 +1,13 @@
 """Identify and subdivide the existing dimension of an affected straight run."""
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import pairwise
+from itertools import pairwise, product
 import math
 
 from app.domain.geometry import subtract
-from app.domain.models import InputError
+from app.domain.models import InputError, PlotPatch
 from app.rendering.leaders import segment_hits_box
+from app.rendering.native_numbers import Glyph, NumericStyle
 from app.rendering.plt_edits import segment_key
 from app.services.paired_cut_glyphs import bounds, corners, printed_dimension, translated_pen_paths
 
@@ -299,7 +300,7 @@ def outside_dimension_label(sheet, patch, dimension, mid, half_width, height):
     raise InputError('原尺寸线附近无法为短尺寸布置可读的数字。')
 
 
-def mark_piece(sheet, patch, axis, span, name, dimension_level, font, tag):
+def mark_piece(sheet, patch, axis, span, name, dimension_level, font, tag, *, remote=False):
     left, right = span
     height = tag.height if 1.4 <= tag.height <= 3.8 else font.height
     width = font.width(name, height)
@@ -313,25 +314,91 @@ def mark_piece(sheet, patch, axis, span, name, dimension_level, font, tag):
     normal = abs(ux*vy-uy*vx)
     half_along = (total_width*parallel+total_height*normal)/2
     half_across = (total_width*normal+total_height*parallel)/2
-    if right-left < 2*half_along+1.:
+    if not remote and right-left < 2*half_along+1.:
         raise InputError(f'直管件号 {name} 的纸面间距不足。')
     segments, boxes = paper_obstacles(sheet, patch, axis)
     preferred = -1 if dimension_level > 0 else 1
-    for distance in (3.5, 5.2, 7.2):
-        for sign in (preferred, -preferred):
-            t = distance*sign
-            for ratio in (.5, .35, .65, .2, .8):
-                s = left+(right-left)*ratio
-                box = s-half_along, t-half_across, s+half_along, t+half_across
-                if box[0] < left+.5 or box[2] > right-.5 or not empty_area(sheet, axis, box, segments, boxes):
-                    continue
-                x, y = axis.point(s, t)
-                patch.added.extend(font.draw(name, (x-reach*vx/2, y-reach*vy/2), height, tag.direction))
-                if material:
-                    end = x+(width-reach)*vx/2, y+(width-reach)*vy/2
-                    patch.added.extend(translated_pen_paths(material.paths, material.origin, end))
-                patch.text_boxes.append(bounds(axis.point(*point) for point in corners(box)))
-                if distance > 4.:
-                    patch.added.extend(dimension_extension(axis, s, .7*sign, t-half_across*sign, segments, boxes))
-                return
+    distances = (3.5, 5.2, 7.2, 9.2, 12.5, 16., 21., 27., 33.) if remote else (3.5, 5.2, 7.2)
+    shifts = (0., -4.5, 4.5, -8., 8.) if remote else (0.,)
+    for distance, sign, ratio, shift in product(distances, (preferred, -preferred), (.5, .35, .65, .2, .8), shifts):
+        t = distance*sign
+        station = left+(right-left)*ratio
+        s = station+shift
+        box = s-half_along, t-half_across, s+half_along, t+half_across
+        overhang = box[0] < left+.5 or box[2] > right-.5
+        if (overhang and (not remote or distance <= 4.) or (shift and distance < 7.2)
+                or not empty_area(sheet, axis, box, segments, boxes)):
+            continue
+        leader = []
+        if distance > 4.:
+            foot = t-half_across*sign
+            if foot*sign <= 1.:
+                continue
+            leader = dimension_extension(axis, station, .7*sign, foot, segments, boxes, slope=shift/foot)
+            if remote and (not leader or math.dist(*leader[0]) < .75):
+                continue
+        x, y = axis.point(s, t)
+        patch.added.extend(font.draw(name, (x-reach*vx/2, y-reach*vy/2), height, tag.direction))
+        if material:
+            end = x+(width-reach)*vx/2, y+(width-reach)*vy/2
+            patch.added.extend(translated_pen_paths(material.paths, material.origin, end))
+        patch.added.extend(leader)
+        patch.text_boxes.append(bounds(axis.point(*point) for point in corners(box)))
+        return
     raise InputError(f'原图附近没有放置直管件号 {name} 的空间。')
+
+
+def mark_cut_lengths(sheet, patch, axis, boundaries, names, lengths, font, tag, *, selected=None):
+    """Preserve a shared installation chain and label the cut lengths at their pipes."""
+    style = NumericStyle({**font.glyphs, 'L': Glyph(.56, (((0., 1.), (0., 0.), (.56, 0.)),)),
+                          '=': Glyph(.61, (((0., .33), (.61, .33)), ((0., .65), (.61, .65))))},
+                         font.height, font.spacing)
+    spans = list(pairwise(boundaries))
+    chosen = list(range(len(spans))) if selected is None else sorted(selected)
+    short_first = sorted(chosen, key=lambda i: spans[i][1]-spans[i][0])
+    for pieces_first, order in ((True, chosen), (False, short_first)):
+        attempt = PlotPatch(added=list(patch.added), removed=patch.removed,
+                            text_boxes=list(patch.text_boxes))
+        try:
+            for pieces in (pieces_first, not pieces_first):
+                for index in order:
+                    if not pieces:
+                        mark_net_length(sheet, attempt, axis, spans[index], lengths[index], style, compact=not pieces_first)
+                    elif index != tag.child or tag.relocated_paths:
+                        mark_piece(sheet, attempt, axis, spans[index], names[index], 0., font, tag, remote=True)
+        except InputError:
+            if not pieces_first:
+                raise
+        else:
+            patch.added, patch.text_boxes = attempt.added, attempt.text_boxes
+            return
+
+
+def mark_net_length(sheet, patch, axis, span, length, style, *, compact=False):
+    left, right = span
+    label = f'L={length}'
+    normal = min(2.6, style.height)
+    heights = (normal, min(normal, 1.9)) if compact and normal > 1.9 else (normal,)
+    segments, boxes = paper_obstacles(sheet, patch, axis)
+    for height in heights:
+        width = style.width(label, height)/2+.28
+        for distance, sign, fraction, shift in product((5.3, 7.5, 10.6, 15., 20., 26., 34., 43.), (-1, 1),
+                                                       (.5, .34, .66, .2, .8, .12, .88),
+                                                       (0., -5., 5., -9., 9., -14., 14.)):
+            if shift and distance < 10.6:
+                continue
+            station = left+fraction*(right-left)
+            along = station+shift
+            offset = distance*sign
+            box = along-width, offset-height/2, along+width, offset+height/2
+            if not empty_area(sheet, axis, box, segments, boxes):
+                continue
+            foot = offset-(height/2+.35)*sign
+            leader = dimension_extension(axis, station, .7*sign, foot, segments, boxes, slope=shift/foot)
+            if not leader or math.dist(*leader[0]) < .75:
+                continue
+            patch.added.extend(leader)
+            patch.added.extend(style.draw(label, axis.point(along, offset), height, upright_direction(axis)))
+            patch.text_boxes.append(bounds(axis.point(*point) for point in corners(box)))
+            return
+    raise InputError(f'第 {sheet.number} 页原图附近没有放置 {length} mm 切管长度的空间。')

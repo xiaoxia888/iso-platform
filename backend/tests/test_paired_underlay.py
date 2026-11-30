@@ -6,6 +6,8 @@ from unittest import TestCase
 from unittest.mock import patch
 import zipfile
 
+import pymupdf
+
 from app.domain.rules import WeldRules
 from app.parsers.idf import parse_idf
 from app.services.jobs import Jobs
@@ -45,6 +47,9 @@ class PairedUnderlayTests(TestCase):
             self.assertEqual(len(archive.namelist()), len(original) + 1)
         snapshot=json.loads(self.service.artifact(self.key,'snapshot.json').read_text(encoding='utf-8'))
         self.assertEqual(snapshot['layout_source'],'pdms-native-plt')
+        self.assertIn('原图切管尺寸和切管表待复核', snapshot['cut_drawing_review'])
+        with pymupdf.open(self.service.artifact(self.key, 'drawing.pdf')) as document:
+            self.assertTrue(all('切管图待复核' in page.get_text() for page in document))
         self.assertEqual(sum(part.kind=='weld' for part in parse_idf(self.service.working_idf(self.key)).components),3)
 
     def test_earlier_working_redraw_recovers_original_underlay_without_losing_manual_numbers(self):

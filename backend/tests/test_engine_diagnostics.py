@@ -30,6 +30,25 @@ class EngineDiagnosticTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaises(InputError):
                 native_diagnostics(HEADER + WARNING + message + OUTPUT if message else HEADER + OUTPUT)
 
+    def test_fitting_default_shape_requires_the_native_fallback_confirmation(self):
+        from app.engines.diagnostics import native_diagnostics
+
+        warning = '(35:1004) WARNING - Fitting shape not found\n- Record id = 95 Key = "DR"\n'
+        self.assertIn('DR', native_diagnostics(HEADER + warning + '- Default shape used\n' + OUTPUT)[0])
+        for block in (warning, warning + '- Default shape used\n(98:765) Unknown record.\n'):
+            with self.subTest(block=block), self.assertRaisesRegex(InputError, '35:1004'):
+                native_diagnostics(HEADER + block + OUTPUT)
+
+    def test_reported_tap_direction_fallback_is_exposed_as_a_warning(self):
+        from app.engines.diagnostics import native_diagnostics
+
+        warning = '(35:1061) WARNING - No direction given for undeveloped fitting tap\n'
+        fallback = '- Direction assumed from co-ordinate data\n'
+        self.assertIn('35:1061', native_diagnostics(HEADER + warning + fallback + OUTPUT)[0])
+        for block in (warning, warning + fallback + '(98:765) Unknown problem\n'):
+            with self.subTest(block=block), self.assertRaisesRegex(InputError, '35:1061'):
+                native_diagnostics(HEADER + block + OUTPUT)
+
     def test_plain_log_has_no_warnings_and_unconfirmed_underlay_error_still_fails(self):
         from app.engines.diagnostics import native_diagnostics
         self.assertEqual(native_diagnostics('Drawing plotted successfully'), [])

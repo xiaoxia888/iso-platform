@@ -30,6 +30,33 @@ def tube_strokes(plot):
         yield start, end
 
 
+def flow_strokes(plot):
+    """Read a native tube stroke whose pen path starts with a filled flow arrow."""
+    for path in plot.paths:
+        if len(path) < 26:
+            continue
+        base = path[0]
+        joins = [i for i in range(12, len(path)-9) if path[i] == base]
+        if len(joins) != 1:
+            continue
+        join = joins[0]
+        tip = path[join+1]
+        if not 3. <= (rise := math.dist(base, tip)) <= 10.:
+            continue
+        axis = unit(subtract(tip, base))
+        head = [subtract(p, base) for p in path[:join]]
+        width = [cross(v, axis) for v in head]
+        if (min(dot(v, axis) for v in head) < -1.2
+                or max(dot(v, axis) for v in head) > rise+.4
+                or not -3. <= min(width) <= -.6 or not .6 <= max(width) <= 3.):
+            continue
+        tail = [subtract(p, tip) for p in path[join+1:]]
+        distance = max(dot(v, axis) for v in tail)
+        if (distance >= 3. and min(dot(v, axis) for v in tail) >= -.45
+                and max(abs(cross(v, axis)) for v in tail) <= .58):
+            yield base, tuple(p+direction*distance for p, direction in zip(tip, axis))
+
+
 def joins_tube_strokes(strokes, point, direction):
     sides = set()
     for stroke in strokes:

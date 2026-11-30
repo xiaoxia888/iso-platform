@@ -13,9 +13,10 @@ export function CutTable({ job, disabled }: { job: Job; disabled: boolean }) {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(1)
   const [limit, setLimit] = useState(10)
+  const verifiedTable = Boolean(job.pipe_cuts?.verified_table)
   const { data, loading } = usePageQuery(
     signal => api.cutTable(job, search, page, limit, signal),
-    [job.id, job.revision, search, page, limit],
+    [job.id, job.revision, verifiedTable, search, page, limit],
   )
   const columns = data?.columns ?? []
   const canExport = !disabled && !loading && Boolean(data?.filtered)

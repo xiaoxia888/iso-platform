@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.services import pdms_sync
+from app.services.cut_table import measured_pieces
 from tests.fixtures import bundle, geometry, idf, text
 from tests.test_native_bundle import native_files
 
@@ -155,6 +157,24 @@ class CutTableTests(TestCase):
         self.operate(key, 'segment')
         self.assertEqual(self.lengths(key), [12000, 1000, 1000])
         self.assertEqual(self.rows(key)[2]['备注'], '')
+
+    def test_paired_split_rows_keep_their_printed_numbers_during_table_review(self):
+        short_pipe = geometry(100, (0, 150, 0), (1000, 150, 0), material=1)
+        key = self.import_files('paired', [('TEST.idf', idf([short_pipe], length=25000)), *bundle()[1:]])
+        self.operate(key, 'segment')
+        job = self.service.store.get(key)
+        model = self.service.load_model(job)
+        printed = [{'physical_key': piece.physical_key, 'piece': f'<{number}>', 'dn_mm': bore,
+                    'length_mm': round(piece.quantity)}
+                   for (piece, bore, _), number in zip(measured_pieces(model, job), (1, 8, 9))]
+        directory = self.service.store.directory(key) / 'drawing'
+        directory.mkdir()
+        (directory / 'pipe-cuts.json').write_text(json.dumps({'drawing_pieces': printed}), encoding='utf-8')
+        job.update(artifact_dir=str(directory), result={'pipe_cuts': {'count': 2, 'native': True}})
+        self.service.store.save(job)
+
+        self.assertEqual([(row['件号'], row['切割长度(mm)']) for row in self.rows(key)],
+                         [('1', 12000), ('8', 12000), ('9', 1000), (2, 1000)])
 
     def test_filter_and_excel_csv_exports_use_the_same_cut_records(self):
         first = self.import_files('restore', [('TEST.idf', idf(length=25000))])

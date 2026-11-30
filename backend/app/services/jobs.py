@@ -55,7 +55,7 @@ from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
-ANALYSIS_VERSION = 'idf-connection-v15'
+ANALYSIS_VERSION = 'idf-connection-v16'
 
 
 def event(job, text):
@@ -111,6 +111,7 @@ def public_job(job, detail=True):
     saved_cuts = (job.get('result') or {}).get('pipe_cuts', {})
     result['pipe_cuts'] = {'count':len(cuts),'located':located_cuts,'unlocated':len(cuts)-located_cuts,
                           'native':not cuts or (native_cuts_match(job) if job['mode']=='restore' else bool(saved_cuts.get('native'))),
+                          'verified_table':bool(saved_cuts.get('verified_table')),
                           'pending':job['mode']=='restore' and not native_cuts_match(job)}
     if job.get('paired_input'):
         result['paired_input']=with_location_counts(job['paired_input'],job['welds'])

@@ -20,6 +20,7 @@ from app.rendering.workbook import table_workbook
 from app.services.components.tables import export_tables
 
 PT = 72/25.4
+CUT_DRAWING_DRAFT = '切管图待复核'
 
 
 def weld_export_rows(jobs):
@@ -81,7 +82,7 @@ def weld_workbook(jobs):
                           highlight=lambda row: row[type_column] == supplement_label)
 
 
-def svg_document(sheet, placements=()):
+def svg_document(sheet, placements=(), *, draft=False):
     plot = sheet.plot
     paths = []
     if not sheet.base_pdf:
@@ -105,12 +106,14 @@ def svg_document(sheet, placements=()):
         else:
             border=f'<ellipse cx="{cx}" cy="{plot.height_mm-cy}" rx="{(right-left)/2}" ry="{(top-bottom)/2}" fill="white" stroke="#d12c35" stroke-width="0.24"/>'
         labels.append(border+f'<text x="{cx}" y="{plot.height_mm-cy+1.15}" text-anchor="middle" font-size="3.5" fill="#d12c35" font-family="sans-serif">{html.escape(placement["number"])}</text>')
+    review_label = (f'<text x="{plot.width_mm/2}" y="5" text-anchor="middle" font-size="3" fill="#d12c35">'
+                    f'{CUT_DRAWING_DRAFT}</text>') if draft else ''
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {plot.width_mm} {plot.height_mm}" width="{plot.width_mm}mm" height="{plot.height_mm}mm">'
             '<rect width="100%" height="100%" fill="white"/>'
             '<g fill="none" stroke="#111827" stroke-width="0.09" stroke-linecap="round" stroke-linejoin="round">'
             + ''.join(paths)+'</g>'+(svg_pdf_base(sheet) if sheet.base_pdf else '')
             +(svg_edit_overlay(sheet) if sheet.base_pdf and sheet.plot_patch else '')
-            +''.join(leaders)+''.join(labels)+'</svg>')
+            +''.join(leaders)+''.join(labels)+review_label+'</svg>')
 
 
 def render_drawings(sheets, welds, output: Path, snapshot):
@@ -122,6 +125,7 @@ def render_drawings(sheets, welds, output: Path, snapshot):
     identity={row['weld_id']:{'object_type':row.get('object_type','weld'),'object_id':row.get('object_id',row['weld_id'])} for row in welds}
     document = pymupdf.open()
     audit = []
+    draft = bool(snapshot.get('cut_drawing_review'))
     for sheet in sheets:
         placements = place_labels(sheet, welds)
         page_audit = {'page': sheet.number, 'width_mm': sheet.plot.width_mm, 'height_mm': sheet.plot.height_mm,
@@ -132,11 +136,15 @@ def render_drawings(sheets, welds, output: Path, snapshot):
             draw_pdf_base(page, sheet)
             if sheet.plot_patch:
                 pdf_edit_overlay(page, sheet)
-            page_audit['base_text_spans'] = len(page.get_texttrace())
         else:
             draw_plt_base(page, sheet.plot)
-            page_audit['base_text_spans'] = 0
         red = (.82, .17, .21)
+        if draft:
+            font_name, _ = label_metrics(CUT_DRAWING_DRAFT)
+            width = label_font(False).text_length(CUT_DRAWING_DRAFT, fontsize=3*PT)
+            page.insert_text(((page.rect.width-width)/2, 5*PT), CUT_DRAWING_DRAFT,
+                             fontname=font_name, fontsize=3*PT, color=red)
+        page_audit['base_text_spans'] = len(page.get_texttrace()) if sheet.base_pdf or draft else 0
         shape = page.new_shape()
         for placement in placements:
             if placement.get('error'):
@@ -163,8 +171,8 @@ def render_drawings(sheets, welds, output: Path, snapshot):
             shape.insert_text((cx*PT-text_width/2, (sheet.plot.height_mm-cy)*PT+LABEL_SIZE_MM*PT*.35),
                               placement['number'], fontname=font_name, fontsize=LABEL_SIZE_MM*PT, color=red)
         shape.commit()
-        (output/f'page-{sheet.number}.svg').write_text(svg_document(sheet, placements), encoding='utf-8')
-    document.set_metadata({'title': snapshot['pipeline'], 'subject': '管道焊口标注图'})
+        (output/f'page-{sheet.number}.svg').write_text(svg_document(sheet, placements, draft=draft), encoding='utf-8')
+    document.set_metadata({'title': snapshot['pipeline'], 'subject': CUT_DRAWING_DRAFT if draft else '管道焊口标注图'})
     document.save(output/'drawing.pdf', deflate=True, garbage=4)
     document.close()
     with pymupdf.open(output/'drawing.pdf') as check:

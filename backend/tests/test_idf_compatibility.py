@@ -5,12 +5,13 @@ import unittest
 
 from app.domain.models import InputError
 from app.domain.rules import WeldRules
+from app.engines.idf_format import normalize_working_geometry
 from app.engines.pdms import prepare_transfer
 from app.engines.pipe_cuts import embed_pipe_cuts
 from app.parsers.idf import parse_idf
 from app.parsers.text import decode_text
 from app.services.welds import build_welds
-from tests.fixtures import geometry, idf
+from tests.fixtures import geometry, idf, text
 
 ROOT = Path(__file__).parent / 'data/project_variants'
 CES = ROOT / 'ces/25-CWS-56304-106.idf'
@@ -18,6 +19,29 @@ JINDAN = ROOT / 'jindan/CWR-12401-350-QHA.idf'
 
 
 class IdfCompatibilityTests(unittest.TestCase):
+    def test_reordered_wall_branches_keep_ports_and_remove_the_straight_run_retrace(self):
+        def branch(x, ref):
+            root = (x, 0, 0)
+            return [geometry(40, root, root, skey='NONE'),
+                    geometry(41, root, (x, 0, 100), skey='SKSW'),
+                    geometry(42, root, root, skey='NONE'), text(-39, ref)]
+
+        first = geometry(100, (0, 0, 0), (4000, 0, 0), material=1, skey='NONE')
+        other = [*branch(4000, '1/40'),
+                 geometry(100, (4000, 0, 0), (3000, 0, 0), material=1, skey='NONE'),
+                 *branch(3000, '1/30'),
+                 geometry(100, (3000, 0, 0), (6000, 0, 0), material=1, skey='NONE'),
+                 geometry(125, (6000, 0, 0), (6020, 0, 0), skey='CABW')]
+        source = idf(other, length=4000).replace(geometry(100, b=(4000, 0, 0), material=1).encode(), first.encode())
+        source = source.replace((geometry(120)+'\n'+text(-39, '1/1')+'\n').encode(), b'')
+        fixed, audit = normalize_working_geometry(source)
+        self.assertEqual(audit['ordered_wall_branch_runs'], 1)
+        before, after = parse_idf(source), parse_idf(fixed)
+        self.assertEqual({part.reference: part.ports for part in before.components if part.code == 40},
+                         {part.reference: part.ports for part in after.components if part.code == 40})
+        self.assertEqual([(part.ports[0][0], part.ports[1][0]) for part in after.components if part.code == 100],
+                         [(0., 3000.), (3000., 4000.), (4000., 6000.)])
+
     def test_material_extension_fields_do_not_shift_skey_or_flags(self):
         model = parse_idf(CES.read_bytes())
         elbows = [c for c in model.components if c.kind == 'elbow']

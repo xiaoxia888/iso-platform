@@ -12,7 +12,7 @@ from app.engines.e3d import prepare_ascii_transfer
 from app.engines.localized_text import normalize_pdf_pages, restore_unicode
 from app.engines.templates import apply_template
 from app.engines.pipe_cuts import embed_pipe_cuts, restore_original_ids
-from app.engines.idf_format import arrange_pipe_start_supports, normalize_transfer_fields
+from app.engines.idf_format import arrange_pipe_start_supports, normalize_transfer_fields, normalize_working_geometry
 from app.engines.diagnostics import native_diagnostics, pdms_error
 from app.engines.component_locators import component_locators
 from app.parsers.idf import parse_idf
@@ -80,6 +80,7 @@ def prepare_transfer(data, install, directory, audit=None, welds=(), template_id
     if audit is not None:
         audit.update(adaptation)
         audit.update(template_audit)
+    data, geometry_audit = normalize_working_geometry(data)
     transfer_model = parse_idf(data)
     lines = arrange_pipe_start_supports(data.removeprefix(b'\xef\xbb\xbf').splitlines(), transfer_model)
     # PROCESS TRANSFERFILE restores the file's output switches, overriding the
@@ -89,7 +90,7 @@ def prepare_transfer(data, install, directory, audit=None, welds=(), template_id
     effective_options[70], effective_options[73] = 17, 1
     lines[:10] = [''.join(f'{value:8d}' for value in effective_options[i:i+14]).encode('ascii') for i in range(0, 140, 14)]
     if audit is not None:
-        audit.update(effective_options=effective_options)
+        audit.update(effective_options=effective_options, **geometry_audit)
     resources = {-102: directory/'drawing', -103: install/'isdsymbol.txt',
                  -105: directory/'messages.txt', -119: install/'f0890111901'}
     for code, path in resources.items():

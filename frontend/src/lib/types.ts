@@ -50,7 +50,7 @@ export type Rules = {
 export type Job = {
   id: string; name: string; mode: 'paired' | 'restore'; status: string; revision: number
   source_origin?: {kind:'pdms';format?:string;project:string;mdb:string;options_file?:string;bundle?:{pages:number;files:{name:string;size:number;sha256:string}[]}}
-  pipe_cuts?:{count:number;native:boolean;pending:boolean;located?:number;unlocated?:number}
+  pipe_cuts?:{count:number;native:boolean;pending:boolean;verified_table?:boolean;located?:number;unlocated?:number}
   segmentation?:{status:string;material_version?:number;checked_at?:string;issue_count:number}
   task_id?: string; source_path?: string
   drawing_template: string
