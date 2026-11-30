@@ -430,16 +430,20 @@ def append_cut_row(sheet, patch, columns, native, name, length, reserved_y, font
     raise InputError('原切管表的可用区域不足以放置新增管段。')
 
 
-def replace_cut_row(sheet, patch, rows, row, lengths, original_piece, reserved_y, numbers, font):
-    """Use the native columns, alignment and spacing for the added rows."""
+def draw_cut_table(sheet, patch, rows, updates, font):
+    """Write a physical cut plan into the original table's cells and free rows."""
     columns = table_row_positions(sheet, rows, font)
-    center_y, _, cell = next(item for item in columns[row.column] if item[1] == row)
-    erase_word(sheet, patch, cell)
-    names = [f'<{row.number}>' if index == original_piece else f'<{next(numbers)}>'
-             for index in range(len(lengths))]
-    patch.added.extend(cell_paths(sheet, patch, str(lengths[original_piece]), cell, center_y, font, align_right=True))
-    for index, (name, length) in enumerate(zip(names, lengths)):
-        if index == original_piece:
-            continue
-        append_cut_row(sheet, patch, columns, row, name, length, reserved_y, font)
-    return names
+    slots = {source.number: (y, cell) for column in columns.values() for y, source, cell in column}
+    reserved = {}
+    for source, planned_rows in updates.items():
+        for row in planned_rows:
+            if row['dn_mm'] != source.diameter_mm():
+                raise InputError('新切管表的口径与原图件号对应的直管不一致。')
+            if row['piece'] != source.number:
+                append_cut_row(sheet, patch, columns, source, f'<{row["piece"]}>', row['length_mm'], reserved, font)
+                continue
+            length = str(row['length_mm'])
+            if length != source.length.text:
+                y, cell = slots[source.number]
+                erase_word(sheet, patch, cell)
+                patch.added.extend(cell_paths(sheet, patch, length, cell, y, font, align_right=True))

@@ -19,7 +19,7 @@ from app.rendering.leaders import leaders_conflict
 from app.rendering.native_numbers import Glyph, NumericStyle
 from app.rendering.plt_pdf import PT, draw_plt_base
 from app.services.jobs import Jobs
-from app.services.paired_cut_dimensions import Dimension, PaperAxis, draw_dimension_spans
+from app.services.paired_cut_dimensions import PaperAxis, mark_net_length
 from app.services.paired_cut_glyphs import cut_weld_paths, original_butt_marks
 from app.services.plot_symbols import native_weld_symbols
 from tests.fixtures import geometry, idf, segment, text
@@ -70,22 +70,19 @@ def page_files(number, paths, inscriptions, hit=b'', after_inscriptions=()):
 
 
 class PairedCutDrawingTests(unittest.TestCase):
-    def test_short_dimension_moves_only_the_number_outside_the_rail(self):
+    def test_short_cut_gets_a_separate_length_by_the_pipe(self):
         axis = PaperAxis((20., 40.), (50., 40.))
-        marks = ([[(1.8, .4), (0., 0.)]], [[(-1.8, .4), (0., 0.)]])
-        dimension = Dimension(axis, 8., set(), [], (0., 6.), marks, None)
-        sheet = Sheet(1, 'pipe', Plot(297., 210., [], [], 0), [])
+        installation_rail = ((20., 48.), (50., 48.))
+        sheet = Sheet(1, 'pipe', Plot(297., 210., [], [installation_rail], 0), [])
         plot_patch = PlotPatch()
         glyph = Glyph(.6, (((0., 0.), (.6, 0.), (.6, 1.)),))
-        font = NumericStyle(dict.fromkeys('105', glyph), 2.5, .15)
-        draw_dimension_spans(sheet, plot_patch, dimension, [0., 6.], [105], font)
-        self.assertIn([(20., 48.), (26., 48.)], plot_patch.added)
+        font = NumericStyle(dict.fromkeys('L=105', glyph), 2.5, .15)
+        mark_net_length(sheet, plot_patch, axis, (0., 6.), 105, font, dimension_level=8.)
+        self.assertFalse(plot_patch.removed)
+        self.assertEqual(sheet.plot.segments, [installation_rail])
         number_box, = plot_patch.text_boxes
-        self.assertGreater(number_box[1], 48.)
-        self.assertTrue(any(path[0] == (23., 48.) and 48. < path[1][1] < number_box[1]
-                            for path in plot_patch.added))
-        with self.assertRaisesRegex(InputError, '区分相邻尺寸标记'):
-            draw_dimension_spans(sheet, PlotPatch(), dimension, [0., 3.], [105], font)
+        self.assertLess(number_box[3], 40.)
+        self.assertIn((23., 39.3), plot_patch.added[0])
 
     def test_plain_pipe_has_no_native_butt_mark_to_copy(self):
         line = [(20., 40.), (170., 40.)]
@@ -144,7 +141,8 @@ class PairedCutDrawingTests(unittest.TestCase):
 
     def test_dimension_and_cut_list_can_be_on_separate_original_pages(self):
         last = (6000, 0, 0)
-        model = idf([geometry(120, last, last, skey='BW'), text(-39, '1/2')], length=6000)
+        model = idf([geometry(120, last, last, skey='BW'), text(-39, '1/2'),
+                     geometry(100, (0, 150, 0), (1000, 150, 0), material=1)], length=6000)
         plot = [((20, 40), (170, 40)), ((20, 50), (90, 50)), ((100, 50), (170, 50)),
                 ((20, 42), (20, 51)), ((170, 42), (170, 51)),
                 ((21.8, 50.4), (20, 50), (21.8, 49.6)),
@@ -160,6 +158,7 @@ class PairedCutDrawingTests(unittest.TestCase):
         table = page_files(2, [], [(198, 90, 'CUT PIPE LENGTH'), (190, 81, 'PIECE'),
                                   (208, 81, 'CUT LENGTH'), (235, 81, 'N.S. (INS)'),
                                   (191, 71, '<1>'), (208, 71, '6001'), (235, 71, '4'),
+                                  (191, 65, '<2>'), (208, 65, '1001'), (235, 65, '4'),
                                   (208, 54, '23')])
         untouched = page_files(3, [], [(22, 131, 'ORIGINAL SHEET THREE')])
         with TemporaryDirectory() as directory:
@@ -169,27 +168,31 @@ class PairedCutDrawingTests(unittest.TestCase):
                                  rules=WeldRules(cs_length_m=2))['id']
             segment(service, key)
             service.number_welds_batch([key])
-            with patch('app.services.paired_cut_dimensions.draw_dimension_spans', wraps=draw_dimension_spans) as draw:
+            with patch('app.services.paired_cut_dimensions.mark_net_length', wraps=mark_net_length) as draw:
                 service.execute(key, 'draw')
             job = service.store.get(key)
             self.assertNotEqual(job['status'], 'failed', job['error'])
             self.assertTrue(job['result']['pipe_cuts']['native'], job['warnings'])
             audit = json.loads(service.artifact(key, 'pipe-cuts.json').read_bytes())
-            self.assertEqual(draw.call_args.args[4], [2000, 2000, 2000])
+            self.assertEqual([call.args[4] for call in draw.call_args_list], [2000, 2000, 2000])
             self.assertEqual([(p['page'], p['table_page'], p['length_mm']) for p in audit['drawing_pieces']],
                              [(1, 2, 2000)]*3)
-            self.assertEqual([p['piece'] for p in audit['drawing_pieces']], ['<1>', '<2>', '<3>'])
+            self.assertEqual([p['piece'] for p in audit['drawing_pieces']], ['<1>', '<3>', '<4>'])
             from app.services.cut_table import cut_table_rows
             self.assertTrue(job['result']['pipe_cuts']['verified_table'])
             table = [row['cells'] for row in cut_table_rows(service, [job])]
             self.assertEqual([(row['件号'], row['切割长度(mm)']) for row in table],
-                             [('1', 2000), ('2', 2000), ('3', 2000)])
-            self.assertTrue(all(row['备注'].startswith('分段焊口 ') for row in table))
+                             [('1', 2000), ('2', 1000), ('3', 2000), ('4', 2000)])
+            self.assertEqual(table[1]['备注'], '')
+            self.assertTrue(all(row['备注'].startswith('分段焊口 ') for row in (table[0], *table[2:])))
             with zipfile.ZipFile(service.artifact(key, 'delivery.zip')) as archive:
                 self.assertEqual(archive.read('TEST/TEST_Sht_3.plt'), dict(untouched)['TEST_Sht_3.plt'])
                 self.assertTrue(archive.read('TEST/TEST_Sht_1.hit').startswith(original_hit))
                 self.assertEqual(archive.read('TEST/TEST_Sht_2.hit'), b'')
-                paths = parse_plt(archive.read('TEST/TEST_Sht_1.plt')).paths
+                drawn = parse_plt(archive.read('TEST/TEST_Sht_1.plt'))
+                paths = drawn.paths
+                original = parse_plt(dict(drawing)['TEST_Sht_1.plt'])
+                self.assertTrue(set(original.segments) <= set(drawn.segments))
 
                 def local_strokes(path):
                     return [(round(x-path[0][0], 1), round(y-path[0][1], 1)) for x, y in path]
@@ -222,13 +225,12 @@ class OriginalCutDrawingTests(unittest.TestCase):
                         service.store.save(job)
                     service.number_welds_batch([key])
                     with (patch('app.services.jobs.restore_idf', side_effect=AssertionError('Paired route replotted')),
-                          patch('app.services.paired_cut_dimensions.draw_dimension_spans', wraps=draw_dimension_spans) as draw):
+                          patch('app.services.paired_cut_dimensions.mark_net_length', wraps=mark_net_length) as draw):
                         service.execute(key, 'draw')
                     job = service.store.get(key)
                     self.assertNotEqual(job['status'], 'failed', job['error'])
                     self.assertTrue(job['result']['pipe_cuts']['native'], job['warnings'])
-                    self.assertEqual([call.args[4] for call in draw.call_args_list],
-                                     [[5000, 677, 105], [105, 5000, 1369, 152]])
+                    self.assertEqual(sorted(call.args[4] for call in draw.call_args_list), [677, 1369, 5000, 5000])
                     cuts = [row for row in job['welds'] if row['source'] == 'split']
                     self.assertEqual(len(cuts), 2)
                     public_files = Path(job['bundle_dir'])
@@ -263,8 +265,8 @@ class OriginalCutDrawingTests(unittest.TestCase):
                                             for source in original_marks))
                     changed = {tuple(sorted(segment)) for segment in original.segments} - {
                         tuple(sorted(segment)) for segment in graph.segments}
-                    # The old totals are replaced in place. The native end lines and support dimensions remain.
-                    replaced_rails = {tuple(sorted(line)) for line in (
+                    # The new cut lengths sit next to the original installation dimensions.
+                    original_rails = {tuple(sorted(line)) for line in (
                         ((87.4, 387.6), (147., 353.2)),
                         ((214., 314.5), (283., 274.6)), ((359.3, 230.5), (291.3, 269.8)),
                     )}
@@ -273,7 +275,7 @@ class OriginalCutDrawingTests(unittest.TestCase):
                         ((353.3, 227.), (360.4, 231.1)), ((209.7, 312.), (267.6, 278.5)),
                         ((209.3, 300.8), (213.8, 293.0)),  # The original branch-leg 105.
                     )}
-                    self.assertTrue(replaced_rails <= changed)
+                    self.assertFalse(original_rails & changed)
                     self.assertTrue(original_witnesses <= {tuple(sorted(line)) for line in graph.segments})
                     layout = json.loads(service.artifact(key, 'layout.json').read_bytes())
                     near_tee = [item for item in layout[0]['placements'] if item['number'] in {'2', '3', '4'}]

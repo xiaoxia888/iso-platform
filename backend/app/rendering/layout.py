@@ -41,6 +41,15 @@ def leader_text_collisions(leader, text_boxes, ink):
     ) for box in text_boxes)
 
 
+def label_pen_collisions(box, obstacles, strokes, text_ink):
+    collisions = 0
+    for other in obstacles:
+        ink = strokes.get(other) or text_ink.get(other)
+        collisions += (any(segment_hits_box(line, box, .2) for line in ink)
+                       if ink else overlaps(box, other, .2))
+    return collisions
+
+
 def place_labels(sheet, welds):
     """Reserve readable label boxes; never silently drop an unplaceable label."""
     grid = defaultdict(list)
@@ -92,7 +101,10 @@ def place_labels(sheet, welds):
                 if segment_hits_box([(x, y), (x, y)], box, 1.):
                     continue
                 obstacles = {other for cell in grid_cells(box) for other in grid[cell]}
-                collisions = sum(overlaps(box, other, .2) for other in obstacles)
+                if split and avoid_crossings:
+                    collisions = label_pen_collisions(box, obstacles, strokes, text_ink)
+                else:
+                    collisions = sum(overlaps(box, other, .2) for other in obstacles)
                 covered_roots = sum(segment_hits_box((root, root), box, 1.) for root in roots)
                 towards_neighbor = sum((cx-x)*dx+(cy-y)*dy > 1e-8 for dx, dy in nearby)
                 leader = outline_leader((x,y),(cx,cy),box,shape)

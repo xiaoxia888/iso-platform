@@ -1,4 +1,4 @@
-"""Read the original dimension and piece tag in their local paper coordinates."""
+"""Recognize the original piece tags and butt weld symbols in paper coordinates."""
 from dataclasses import dataclass
 from itertools import pairwise, product
 import math
@@ -40,22 +40,6 @@ def region_words(sheet, axis, box, *, rotate=True):
         page = document.new_page(width=width*PT, height=height*PT)
         draw_plt_base(page, Plot(width, height, paths, [], 0), stroke_mm=.145)
         return plot_words(page, (x0-pad, y0-pad), dpi=350)
-
-
-def printed_dimension(sheet, dimension):
-    axis = dimension.axis
-    left, bottom, right, top = bounds(axis.project(point) for point in dimension.label_box)
-    if sheet.base_pdf:
-        with pymupdf.open(sheet.base_pdf) as document:
-            words = plot_words(document[sheet.pdf_page], sheet.pdf_offset)
-        candidates = [word.text for word in words for x, y in [axis.project(word.center)]
-                      if left < x < right and bottom < y < top and word.text.isascii() and word.text.isdigit()]
-        if len(candidates) == 1:
-            return int(candidates[0])
-    words = region_words(sheet, axis, (left-.5, bottom-.5, right+.5, top+.5))
-    values = [word.text.translate(OCR_DIGITS) for word in words]
-    numbers = [int(value) for value in values if value.isascii() and value.isdigit()]
-    return numbers[0] if len(numbers) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -177,7 +161,7 @@ def same_number_ink(word, paths, font):
     return matches_bands(word.text, word_bands(Plot(0, 0, paths, segments, 0), word), font)
 
 
-def matching_piece_tag(sheet, axis, number, boundaries, font):
+def matching_piece_tag(sheet, axis, number, boundaries, font, *, ink_only=False):
     def match(words, rotate):
         candidates = []
         for word, station, paths in words:
@@ -224,6 +208,8 @@ def matching_piece_tag(sheet, axis, number, boundaries, font):
                                 rotate))]
     if len(exact) == 1:
         return exact[0]
+    if ink_only:
+        raise InputError(f'第 {sheet.number} 页原件号 <{number}> 缺少可核对的笔画。')
     if sheet.base_pdf:
         with pymupdf.open(sheet.base_pdf) as document:
             words = plot_words(document[sheet.pdf_page], sheet.pdf_offset)

@@ -1,6 +1,5 @@
 """Prepare original-sheet cut details and matched native delivery copies."""
 from collections import defaultdict
-from copy import deepcopy
 from dataclasses import dataclass, replace
 from itertools import count, groupby, pairwise
 import math
@@ -15,16 +14,16 @@ from app.parsers.hit import parse_hit
 from app.parsers.plt import parse_plt
 from app.rendering.native_numbers import complete_number_style, native_number_style
 from app.rendering.plt_edits import encode_edited_plot, segment_key
-from app.services.cut_table import verified_printed_table
+from app.services.cut_table import measured_pieces, verified_printed_table
 from app.services.material_pieces import material_inventory
 from app.services.locating import continuous_axis
 from app.services.native_axis_anchors import support_controls
 from app.services.native_coordinate_anchors import labelled_pipe_controls
-from app.services.paired_cut_dimensions import PaperAxis, mark_piece, mark_cut_lengths, source_dimension, split_dimension
+from app.services.paired_cut_dimensions import PaperAxis, mark_cut_lengths, source_dimension
 from app.services.native_port_geometry import unit
 from app.services.paired_cut_glyphs import (bounds, corners, cut_weld_paths, matching_piece_tag, native_tag_words,
                                            original_butt_marks, original_shop_weld)
-from app.services.paired_cut_table import erase_word, read_cut_rows, rectangle, replace_cut_row, same_table_slot
+from app.services.paired_cut_table import draw_cut_table, erase_word, read_cut_rows, rectangle, same_table_slot
 from app.services.stock_clearance import counted_tube
 from app.services.split_locating import run_anchors
 from app.services.weld_details import physical_tubes
@@ -150,8 +149,6 @@ def visible_run(sheet, points, located, welds, supports, *, model=None, captions
 class SheetRun:
     sheet: Sheet
     axis: PaperAxis
-    paper: list
-    world_ends: tuple
     boundaries: list[float]
     piece_indexes: list[int]
     cuts: list
@@ -172,7 +169,6 @@ def sheet_runs(model, sheets, points, rows, located, welds, supports, captions):
         if paper[-1] < paper[0]:
             paper.reverse()
             piece_indexes.reverse()
-            world.reverse()
         axis = PaperAxis(paper[0], paper[-1])
         if axis.length < 5:
             raise InputError(f'第 {page} 页直管在原图上的长度不足以布置分段尺寸。')
@@ -181,15 +177,15 @@ def sheet_runs(model, sheets, points, rows, located, welds, supports, captions):
         if any(abs(across) > .6 for _, across in positions) or any(a >= b for a, b in pairwise(boundaries)):
             raise InputError(f'第 {page} 页分段点与原图直管轴线的位置不一致。')
         cuts = [(row, loc[1]) for row, loc in zip(rows[first:stop], located[first:stop])]
-        yield SheetRun(sheet, axis, paper, (world[0], world[-1]), boundaries, piece_indexes, cuts,
+        yield SheetRun(sheet, axis, boundaries, piece_indexes, cuts,
                        full_span and first == 0 and stop == len(located))
 
 
-def run_piece_tags(runs, number, font):
+def run_piece_tags(runs, number, font, *, ink_only=False):
     tags, errors = {}, []
     for index, run in enumerate(runs):
         try:
-            tags[index] = matching_piece_tag(run.sheet, run.axis, number, run.boundaries, font)
+            tags[index] = matching_piece_tag(run.sheet, run.axis, number, run.boundaries, font, ink_only=ink_only)
         except InputError as error:
             errors.append(error)
     if not tags:
@@ -210,26 +206,22 @@ def piece_pages(runs, tags):
     return owners
 
 
-def draw_run_lengths(run, patch, names, lengths, font, tag, selected, components):
-    sheet, axis = run.sheet, run.axis
+def draw_run_lengths(run, patch, names, lengths, font, tag, selected):
+    level = 0.
     if run.full_span:
-        attempt = deepcopy(patch)
         try:
-            dimension = source_dimension(sheet, axis)
-            if attempt.removed.intersection(dimension.segments):
-                raise InputError('两个直管段对应到同一条原尺寸线。')
-            split_dimension(sheet, attempt, dimension, run.paper, run.world_ends, components, lengths, font)
-            for index, (span, name) in enumerate(zip(pairwise(run.boundaries), names)):
-                if index != tag.child or tag.relocated_paths:
-                    mark_piece(sheet, attempt, axis, span, name, dimension.offset, font, tag)
+            dimension = source_dimension(run.sheet, run.axis)
         except InputError:
             pass
         else:
-            return attempt
-    if len(selected) == len(names):
-        mark_cut_lengths(sheet, patch, axis, run.boundaries, names, lengths, font, tag)
-    else:
-        mark_cut_lengths(sheet, patch, axis, run.boundaries, names, lengths, font, tag, selected=selected)
+            level = dimension.offset
+            patch.text_boxes.append(bounds(dimension.label_box))
+            ux, uy = run.axis.direction
+            side = math.copysign(1., level)
+            for _, point in run.cuts:
+                patch.weld_leader_directions[point] = (side*uy, -side*ux)
+    mark_cut_lengths(run.sheet, patch, run.axis, run.boundaries, names, lengths, font, tag,
+                     selected=selected, dimension_level=level)
     return patch
 
 
@@ -245,19 +237,22 @@ def matching_cut_row(sheets, runs, cache, styles, page_words, length, bore, trac
     candidates, errors = [], []
     # ISODRAFT can round the native length at individual component boundaries.
     allowed_lengths = (length, traced_length) if traced_length-length > 1 else (length,)
-    for legacy, target in enumerate(allowed_lengths):
+    for legacy, target in enumerate((*allowed_lengths, None)):
+        if candidates:
+            break
         for sheet in sheets:
             rows = cache[sheet.number]
             if isinstance(rows, InputError):
                 continue
             for row in rows:
-                if abs(int(row.length.text)-target) > 1 or row.diameter_mm() != bore:
+                if row.diameter_mm() != bore or (target is not None and abs(int(row.length.text)-target) > 1):
                     continue
                 try:
                     font = sheet_number_style(sheet, rows, styles, page_words)
-                    tags = run_piece_tags(runs, row.number, font)
+                    tags = run_piece_tags(runs, row.number, font, ink_only=target is None)
                 except InputError as error:
-                    errors.append(error)
+                    if target is not None:
+                        errors.append(error)
                 else:
                     candidates.append(((legacy, sheet.number not in pages), sheet, rows, row, font, tags))
     candidates.sort(key=lambda item: item[0])
@@ -307,7 +302,7 @@ def remove_auxiliary_cut_rows(model, sheets, welds, patches, table_cache, page_w
               for row in table_cache[sheet.number] if row.number not in used_rows[sheet.number]]
     published = [row.published(sheet.number) for sheet, row in unused]
     if not auxiliary or verified_printed_table(model, {'welds':welds}, [*published, *additions]):
-        return published, []
+        return unused, []
     traces = defaultdict(list)
     for part in model.components:
         if part.id in auxiliary:
@@ -326,9 +321,11 @@ def remove_auxiliary_cut_rows(model, sheets, welds, patches, table_cache, page_w
         font = native_number_style(table_sheet.plot, [row.piece, row.length, row.bore], page_words[table_sheet.number])
         if tag := auxiliary_piece_tag(model, sheets, parts, row.number, font):
             omitted[table_sheet.number, row.number] = table_sheet, row, tag
-    remaining = [row for row in published if (row['page'], row['piece']) not in omitted]
-    if not omitted or not verified_printed_table(model, {'welds':welds}, [*remaining, *additions]):
-        return published, []
+    remaining = [(sheet, row) for sheet, row in unused if (sheet.number, row.number) not in omitted]
+    if not omitted or not verified_printed_table(
+        model, {'welds':welds}, [*(row.published(sheet.number) for sheet, row in remaining), *additions]
+    ):
+        return unused, []
     for sheet, row, (page, box, paths) in omitted.values():
         for word in (row.piece, row.length, row.bore):
             erase_word(sheet, patches[sheet.number], word)
@@ -337,16 +334,17 @@ def remove_auxiliary_cut_rows(model, sheets, welds, patches, table_cache, page_w
     return remaining, [row.published(sheet.number) for sheet, row, _ in omitted.values()]
 
 
-def reread_unchanged_rows(sheets, table_cache, used_rows, *, inch_hint):
-    published = []
+def reread_unchanged_rows(sheets, table_cache, used_rows, *, inch_hint, from_plot=False):
+    found = []
     for sheet in sheets:
         number = sheet.number
         initial = table_cache[number]
         if isinstance(initial, InputError):
             continue
         used = used_rows[number]
+        source = replace(sheet, base_pdf='') if from_plot and sheet.base_pdf else sheet
         try:
-            rows = read_cut_rows(sheet, [], inch_hint=inch_hint, retry_columns=True)
+            rows = read_cut_rows(source, [], inch_hint=inch_hint, retry_columns=True)
         except InputError:
             rows = initial
         by_number = {row.number: row for row in rows}
@@ -358,8 +356,25 @@ def reread_unchanged_rows(sheets, table_cache, used_rows, *, inch_hint):
                     or old.published(number) != reread.published(number)):
                 rows = initial
                 break
-        published.extend(row.published(number) for row in rows if row.number not in used)
-    return published
+        found.extend((sheet, row) for row in rows if row.number not in used)
+    return found
+
+
+def bind_unchanged_rows(inventory, source, replaced):
+    """Retain proven original numbers and write lengths from the IDF inventory."""
+    remaining = sorted((value for key, value in inventory.items() if key not in replaced),
+                       key=lambda item: (item[1], item[0].quantity))
+    if len(remaining) != len(source) or any(not row.diameter_mm() for _, row in source):
+        return None
+    order = sorted(range(len(source)), key=lambda i: (source[i][1].diameter_mm(), int(source[i][1].length.text)))
+    result = list(source)
+    for index, (piece, bore, remark) in zip(order, remaining):
+        sheet, row = source[index]
+        if row.diameter_mm() != bore or abs(int(row.length.text)-piece.quantity) > 1.01:
+            return None
+        result[index] = (sheet, row, {'page':sheet.number, 'piece':row.number, 'length_mm':round(piece.quantity),
+                                      'dn_mm':bore, 'remark':remark})
+    return result
 
 
 def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
@@ -371,9 +386,10 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
     hit_additions = defaultdict(list)
     table_cache = {}
     page_words = defaultdict(list)
-    reserved_rows = defaultdict(dict)
+    table_updates = defaultdict(dict)
     used_rows = defaultdict(set)
     drawing_pieces = []
+    runs_to_draw = []
     number_styles = {}
     butt_marks = {}
     cut_ids = {row['weld_id'] for row in cuts}
@@ -393,7 +409,6 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
     numbers = count(largest+1)
 
     for original, points, rows, pieces in cut_runs(model, welds, cuts):
-        lengths = [round(piece.quantity) for piece in pieces]
         located = [paper_location(row) for row in rows]
         weld_numbers = '、'.join(row['number'] or '待编号' for row in rows)
         if None in located:
@@ -409,7 +424,7 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
             raise InputError('原直管缺少可核对的公称口径。')
         length = original.quantity
         traced = traced_stock_length(model, tubes, original)
-        table_sheet, native_rows, original_row, font, tags = matching_cut_row(
+        table_sheet, _, original_row, font, tags = matching_cut_row(
             sheets, runs, table_cache, number_styles, page_words, length, bore, traced)
         table_page = table_sheet.number
         if original_row.number in used_rows[table_page]:
@@ -426,13 +441,52 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
                 except InputError:
                     continue
             font = complete_number_style(font, related)
+            number_styles[table_page] = font
         original_run, original_tag = next(iter(tags.items()))
         owner = piece_pages(runs, tags)
-        order = runs[0].piece_indexes if len(runs) == 1 else list(range(len(lengths)))
+        order = runs[0].piece_indexes if len(runs) == 1 else list(range(len(pieces)))
         retained = runs[original_run].piece_indexes[original_tag.child]
-        names = dict(zip(order, replace_cut_row(
-            table_sheet, patches[table_page], native_rows, original_row, [lengths[p] for p in order],
-            order.index(retained), reserved_rows[table_page], numbers, font)))
+        ends = list(pairwise([None, *rows, None]))
+        plan = {}
+        for index in order:
+            left, right = ends[index]
+            weld_labels = dict.fromkeys(row['number'] or '待编号' for row in (left, right) if row)
+            piece = pieces[index]
+            name = original_row.number if index == retained else str(next(numbers))
+            plan[index] = {'page':runs[owner[index]].sheet.number, 'table_page':table_page,
+                           'physical_key':piece.physical_key, 'piece':f'<{name}>', 'length_mm':round(piece.quantity),
+                           'dn_mm':bore, 'remark':'分段焊口 ' + ' / '.join(weld_labels)}
+        table_updates[table_page][original_row] = [
+            {**piece, 'page':table_page, 'piece':piece['piece'][1:-1]} for piece in plan.values()
+        ]
+        drawing_pieces.extend(plan.values())
+        runs_to_draw.append((runs, tags, owner, plan, font))
+
+    additions = [{**piece, 'page':piece['table_page'], 'piece':piece['piece'][1:-1]} for piece in drawing_pieces]
+    source_rows, omitted = remove_auxiliary_cut_rows(model, sheets, welds, patches, table_cache,
+                                                     page_words, used_rows, additions)
+    inventory = {piece.physical_key: (piece, bore, remark)
+                 for piece, bore, remark in measured_pieces(model, {'welds':welds})}
+    replaced = {row['physical_key'] for row in additions}
+    unchanged = bind_unchanged_rows(inventory, source_rows, replaced)
+    for from_plot in (False, True):
+        if unchanged is not None or (from_plot and not any(sheet.base_pdf for sheet in sheets)):
+            break
+        refined = reread_unchanged_rows(sheets, table_cache, used_rows,
+                                       inch_hint=model.bore_unit == 'inch-sixteenths', from_plot=from_plot)
+        unchanged = bind_unchanged_rows(inventory, refined, replaced)
+    for sheet, source, row in unchanged or ():
+        if str(row['length_mm']) != source.length.text:
+            table_updates[sheet.number][source] = [row]
+    for page, updates in table_updates.items():
+        rows = {row.number: row for row in table_cache[page]}
+        rows.update((row.number, row) for row in updates)
+        sheet = by_page[page]
+        font = sheet_number_style(sheet, rows.values(), number_styles, page_words)
+        draw_cut_table(sheet, patches[page], rows.values(), updates, font)
+
+    for runs, tags, owner, plan, font in runs_to_draw:
+        original_tag = next(iter(tags.values()))
         for index, run in enumerate(runs):
             sheet, axis = run.sheet, run.axis
             page = sheet.number
@@ -446,9 +500,8 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
             else:
                 patch.text_boxes.append(tag.box)
             selected = {local for local, piece in enumerate(run.piece_indexes) if owner[piece] == index}
-            patches[page] = patch = draw_run_lengths(
-                run, patch, [names[p] for p in run.piece_indexes], [lengths[p] for p in run.piece_indexes],
-                font, tag, selected, model.components)
+            draw_run_lengths(run, patch, [plan[p]['piece'] for p in run.piece_indexes],
+                             [plan[p]['length_mm'] for p in run.piece_indexes], font, tag, selected)
             if page not in butt_marks:
                 sources = [loc[1] for row in original_welds if row['kind'] == 'bw'
                            and (loc := paper_location(row)) and loc[0] == page]
@@ -456,22 +509,9 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
             for row, point in run.cuts:
                 patch.added.extend(cut_weld_paths(sheet, axis, point, *butt_marks[page]))
                 hit_additions[page].append((row['weld_id'], point))
-        ends = list(pairwise([None, *rows, None]))
-        for piece in order:
-            left, right = ends[piece]
-            weld_labels = dict.fromkeys(row['number'] or '待编号' for row in (left, right) if row)
-            drawing_pieces.append({'page':runs[owner[piece]].sheet.number, 'table_page':table_page,
-                                   'physical_key':pieces[piece].physical_key, 'piece':names[piece],
-                                   'length_mm':lengths[piece],
-                                   'dn_mm':bore, 'remark':'分段焊口 ' + ' / '.join(weld_labels)})
 
-    additions = [{**piece, 'page':piece['table_page'], 'piece':piece['piece'][1:-1]} for piece in drawing_pieces]
-    published, omitted = remove_auxiliary_cut_rows(model, sheets, welds, patches, table_cache,
-                                                   page_words, used_rows, additions)
-    if not verified_printed_table(model, {'welds':welds}, [*published, *additions]):
-        refined = reread_unchanged_rows(sheets, table_cache, used_rows, inch_hint=model.bore_unit == 'inch-sixteenths')
-        if verified_printed_table(model, {'welds':welds}, [*refined, *additions]):
-            published = refined
+    published = [*(row for _, _, row in unchanged), *additions] if unchanged is not None else []
+    published.sort(key=lambda row: (row['page'], tuple(map(int, row['piece'].split('.')))))
     output = []
     edited = {}
     for sheet in sheets:
@@ -497,7 +537,7 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
         plot.text_boxes = list(dict.fromkeys([*sheet.plot.text_boxes, *patch.text_boxes, *printed_text_boxes]))
         edited[hit.name] = with_cut_hits(hit.read_bytes(), sheet.hits, hit_additions[sheet.number])
         output.append(replace(sheet, plot=plot, hits=parse_hit(edited[hit.name]), plot_patch=patch))
-    return output, edited, drawing_pieces, [*published, *additions], omitted
+    return output, edited, drawing_pieces, published, omitted
 
 
 def with_cut_hits(source, hits, additions):
