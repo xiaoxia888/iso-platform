@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 
-function verifyPairedDelivery(delivery: string, job: {name: string; inputs: unknown; pages: unknown}, cutIdf?: string, cutIds: string[] = []) {
+function verifyNativeDelivery(delivery: string, job: {name: string; inputs: {name: string}[]; generated_inputs: {name: string}[]; pages: unknown}, cutIdf?: string, cutIds: string[] = []) {
   const script = `
 import hashlib
 import json
@@ -38,12 +38,13 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         assert all('WELD_' + cut in after.locators for cut in cuts)
         assert all(sum(('WELD_' + cut).encode('ascii') in archive.read(name)
                        for name in expected if name.endswith('.hit')) == 1 for cut in cuts)
-        assert revised == {idf, f'{stem}/{stem}_Sht_1.hit', f'{stem}/{stem}_Sht_1.plt'}, revised
+        assert revised == {idf}, revised
     else:
         assert not revised, revised
 `
+  const sources = [...job.inputs, ...job.generated_inputs.filter(file => /\.(?:hit|plt)$/i.test(file.name))]
   execFileSync(path.resolve('../backend/.venv/Scripts/python.exe'),
-    ['-B', '-c', script, delivery, job.name, JSON.stringify(job.pages), JSON.stringify(job.inputs),
+    ['-B', '-c', script, delivery, job.name, JSON.stringify(job.pages), JSON.stringify(sources),
       ...(cutIdf ? [cutIdf, JSON.stringify(cutIds)] : [])],
     {cwd:path.resolve('../backend'), encoding:'utf-8', windowsHide:true})
 }
@@ -67,12 +68,12 @@ test('native PDMS tree keeps arbitrary zone names and synchronizes only checked 
   page.on('pageerror', error => errors.push(error.message))
   let submitted: string[] = []
   await page.route(`**/api/projects/${project.id}/pdms/read`, route => route.fulfill({ json: {
-    items, source_format: 'idf+plt+hit', inventory_scope: 'site-zone-pipe',
+    items, source_format: 'idf', inventory_scope: 'site-zone-pipe',
   } }))
   await page.route(`**/api/projects/${project.id}/pdms/pull`, route => {
     submitted = route.request().postDataJSON().refs
     const sync = Object.fromEntries(submitted.map(ref => [ref, { status: 'synced' }]))
-    return route.fulfill({ json: { items: submitted.map(id => ({ id })), failed: [], source_format: 'idf+plt+hit', sync } })
+    return route.fulfill({ json: { items: submitted.map(id => ({ id })), failed: [], source_format: 'idf', sync } })
   })
   await page.goto('/')
   await page.getByRole('button', { name: '项目管理', exact: true }).click()
@@ -189,7 +190,7 @@ test('native synchronization reports whole-pipe failure and preserves the origin
   await page.getByRole('button',{name:'关闭',exact:true}).click()
 })
 
-test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and adds labels without reconstructing the drawing',async({page,request},info)=>{
+test('native SAM sync stores the IDF and plots using the synchronized configuration',async({page,request},info)=>{
   test.skip(process.env.PDMS_ISO_NATIVE_TEST!=='1','Native PDMS is opt-in for this local integration test')
   test.setTimeout(180_000)
   const profile=await(await request.post('/api/profiles',{data:{name:`原生布局验证-${Date.now()}`,drawing_template:'standard-a3',rules:{cs_length_m:1000,ss_length_m:1000}}})).json()
@@ -224,14 +225,13 @@ test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and 
   await page.screenshot({path:info.outputPath('source-selection.png')})
   await page.getByRole('button',{name:'同步选中对象（1）',exact:true}).click()
   const pulled=await pulling;expect(pulled.ok()).toBe(true)
-  const result=await pulled.json();expect(result.failed).toEqual([]);expect(result.items).toHaveLength(1);expect(result.source_format).toBe('idf+plt+hit')
+  const result=await pulled.json();expect(result.failed).toEqual([]);expect(result.items).toHaveLength(1);expect(result.source_format).toBe('idf')
   await expect(page.getByRole('dialog').getByRole('table').getByText('已同步',{exact:true})).toBeVisible()
   await page.getByRole('button',{name:'关闭',exact:true}).click()
   let job=await(await request.get(`/api/jobs/${result.items[0].id}`)).json()
-  expect(job.mode).toBe('paired');expect(job.drawing_template).toBe('source')
-  expect(job.pages.length).toBeGreaterThan(0)
-  expect(job.inputs.filter((file:{name:string})=>file.name.endsWith('.plt'))).toHaveLength(job.pages.length)
-  expect(job.inputs.filter((file:{name:string})=>file.name.endsWith('.hit'))).toHaveLength(job.pages.length)
+  expect(job.mode).toBe('restore');expect(job.drawing_template).toBe('source')
+  expect(job.pages).toHaveLength(0)
+  expect(job.inputs.map((file:{name:string})=>file.name)).toEqual(['drawing.idf'])
   const original=job.inputs
   const edited=await request.patch(`/api/jobs/${job.id}/welds/${job.welds[0].weld_id}`,{data:{revision:job.revision,number:'NATIVE-KEEP',classification:'shop'}})
   expect(edited.ok()).toBe(true)
@@ -241,16 +241,17 @@ test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and 
   job=await(await request.get(`/api/jobs/${job.id}`)).json()
   expect(job.result?.pages,job.error).toBeGreaterThan(0)
   expect(job.result?.annotated,job.error).toBeGreaterThan(0)
-  expect(job.result?.annotated+job.result?.unresolved).toBe(job.summary.welds)
-  expect(job.result?.incomplete).toBe(job.result?.unresolved>0||job.result?.annotated<job.summary.welds)
+  const numbered = job.welds.filter((weld: {number?: string}) => Boolean(weld.number)).length
+  expect(job.result?.annotated+job.result?.unresolved).toBe(numbered)
+  expect(job.result?.incomplete).toBe(job.result?.unresolved>0)
   expect(job.inputs).toEqual(original)
-  expect(job.engine_attempted).not.toBe(true)
+  expect(job.engine_attempted).toBe(true)
   expect(job.welds[0].number).toBe('NATIVE-KEEP')
   const snapshot=await(await request.get(`/api/jobs/${job.id}/files/snapshot.json`)).json()
-  expect(snapshot.layout_source).toBe('pdms-native-plt');expect(snapshot.drawing_template).toBeNull()
+  expect(snapshot.layout_source).toBe('pdms-rendered');expect(snapshot.drawing_template.id).toBe('source')
   const delivery=info.outputPath('native-delivery.zip')
   await fs.writeFile(delivery,await(await request.get(`/api/jobs/${job.id}/files/delivery.zip`)).body())
-  verifyPairedDelivery(delivery,job)
+  verifyNativeDelivery(delivery,job)
   expect(job.summary.welds).toBeGreaterThan(0)
   expect(job.hierarchy.site_name).toBe(pipe.site.replace(/^\//,''))
   expect(job.hierarchy.zone_name).toBe(pipe.zone.replace(/^\//,''))
@@ -261,30 +262,30 @@ test('native SAM source lists design hierarchy and keeps native IDF PLT HIT and 
   await expect(page.getByRole('button',{name:job.name,exact:true})).toBeVisible()
   await page.screenshot({path:info.outputPath('source-imported.png')})
   await page.getByRole('button',{name:job.name,exact:true}).click()
-  await expect(page.locator('.job-context')).toContainText('沿用 PDMS 原生图纸')
+  await expect(page.locator('.job-context')).toContainText('保留来源布局')
   await expect(page.locator('.job-context')).not.toContainText('通用 A3')
   await page.getByRole('tab',{name:'图纸预览',exact:true}).click()
   await expect(page.getByRole('combobox',{name:'预览内容',exact:true})).toBeVisible()
   await page.getByRole('combobox',{name:'预览内容',exact:true}).selectOption('native')
   await expect(page.getByRole('img',{name:/100-B-1 第 1 页原图/})).toBeVisible()
   await page.screenshot({path:info.outputPath('native-underlay.png')})
-  await fs.writeFile(info.outputPath('native-result.json'),JSON.stringify({inventory:model.items.length,pipe,summary:job.summary,source:job.source_origin,result:job.result,jobId:job.id,hashes},null,2))
+  await fs.writeFile(info.outputPath('native-result.json'),JSON.stringify({inventory:model.items.length,pipe,summary:job.summary,source:job.source_origin,result:job.result,jobId:job.id},null,2))
 })
 
-test('an older IDF-only backend is rejected before synchronization can overwrite a native drawing',async({page,request})=>{
+test('an older drawing-bundle backend is rejected before synchronization',async({page,request})=>{
   const created=await request.post('/api/projects',{data:{name:`旧同步保护-${Date.now()}`,profile_id:'default',pdms_source:{project:'SAM',mdb:'/SAMPLE',user:'SYSTEM'}}})
   expect(created.status()).toBe(201);const project=await created.json()
-  await page.route(`**/api/projects/${project.id}/pdms/read`,route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({items:[{name:'/TEST',ref:'=1/2',site:'/S',zone:'/Z'}]})}))
+  await page.route(`**/api/projects/${project.id}/pdms/read`,route=>route.fulfill({json:{source_format:'idf+plt+hit',items:[{name:'/TEST',ref:'=1/2',site:'/S',zone:'/Z'}]}}))
   const pulls:string[]=[];page.on('request',request=>{if(request.url().endsWith(`/projects/${project.id}/pdms/pull`))pulls.push(request.url())})
   await page.goto('/');await page.getByRole('button',{name:'项目管理',exact:true}).click()
   await page.getByLabel('搜索项目',{exact:true}).fill(project.name)
   await page.getByRole('row').filter({has:page.getByText(project.name,{exact:true})}).getByRole('button',{name:'读取 PDMS',exact:true}).click()
-  await expect(page.getByRole('alert')).toContainText('旧版单 IDF 同步')
+  await expect(page.getByRole('alert')).toContainText('旧版 PDMS 同步')
   await expect(page.getByRole('button',{name:'同步选中对象（0）',exact:true})).toBeDisabled()
   expect(pulls).toEqual([])
 })
 
-test('native 100-C-12 stock cuts edit the original sheet and preserve manual numbering',async({page,request},info)=>{
+test('native 100-C-12 stock cuts render from the working IDF and preserve manual numbering',async({page,request},info)=>{
   test.skip(process.env.PDMS_ISO_NATIVE_TEST!=='1','Native PDMS is opt-in for this local integration test')
   test.setTimeout(180_000)
   const profile=await(await request.post('/api/profiles',{data:{name:`本地切管-${Date.now()}`,drawing_template:'standard-a3',rules:{stock_by_dn:{threshold_dn:50,small_length_m:6,large_length_m:6}}}})).json()
@@ -304,7 +305,7 @@ test('native 100-C-12 stock cuts edit the original sheet and preserve manual num
     return state.progress.success
   }).toBe(1)
   let job=await(await request.get(`/api/jobs/${pipelineId}`)).json()
-  expect(job.material_issues).toEqual([]);expect(job.pipe_cuts.count).toBe(2);expect(job.pipe_cuts.pending).toBe(false)
+  expect(job.material_issues).toEqual([]);expect(job.pipe_cuts.count).toBe(2);expect(job.pipe_cuts.pending).toBe(true)
   const original=job.inputs
   const cutting=await request.get(`/api/jobs/${job.id}/working-idf`);expect(cutting.ok()).toBe(true)
   const workingIdf=info.outputPath('c12-working.idf')
@@ -317,22 +318,22 @@ test('native 100-C-12 stock cuts edit the original sheet and preserve manual num
   expect((await request.post(`/api/tasks/${task.id}/draw`,{data:{revision:task.revision}})).ok()).toBe(true)
   await expect.poll(async()=>(await(await request.get(`/api/jobs/${job.id}`)).json()).status,{timeout:120_000}).not.toMatch(/^(queued|parsing|restoring|rendering)$/)
   job=await(await request.get(`/api/jobs/${job.id}`)).json()
-  expect(job.result,job.error).toBeTruthy();expect(job.result.pipe_cuts,job.warnings.join('\n')).toEqual({count:2,native:true})
-  expect(job.engine_attempted).not.toBe(true);expect(job.pipe_cuts.pending).toBe(false);expect(job.inputs).toEqual(original)
+  expect(job.result,job.error).toBeTruthy();expect(job.result.pipe_cuts,job.warnings.join('\n')).toMatchObject({count:2,native:true})
+  expect(job.engine_attempted).toBe(true);expect(job.pipe_cuts.pending).toBe(false);expect(job.inputs).toEqual(original)
   expect(job.welds.find((row:{weld_id:string})=>row.weld_id===cut.weld_id).number).toBe('C12-CUT')
   expect(job.welds.find((row:{weld_id:string})=>row.weld_id===normal.weld_id).number).toBe('C12-MANUAL')
   const cuts=job.welds.filter((row:{source:string})=>row.source==='split')
   for(const row of cuts)expect(row.location).toBeTruthy()
   const snapshot=await(await request.get(`/api/jobs/${job.id}/files/snapshot.json`)).json()
-  expect(snapshot.layout_source).toBe('pdms-native-plt');expect(snapshot.drawing_template).toBeNull()
+  expect(snapshot.layout_source).toBe('pdms-rendered');expect(snapshot.drawing_template.id).toBe('source')
   const delivery=info.outputPath('c12-delivery.zip');await fs.writeFile(delivery,await(await request.get(`/api/jobs/${job.id}/files/delivery.zip`)).body())
-  verifyPairedDelivery(delivery,job,workingIdf,cuts.map((row:{weld_id:string})=>row.weld_id))
+  verifyNativeDelivery(delivery,job,workingIdf,cuts.map((row:{weld_id:string})=>row.weld_id))
   await page.setViewportSize({width:1366,height:768});await page.goto('/')
   await page.getByRole('button',{name:'项目管理',exact:true}).click();await page.getByLabel('搜索项目',{exact:true}).fill(project.name)
   await page.getByRole('row').filter({has:page.getByText(project.name,{exact:true})}).getByRole('button',{name:'维护目录',exact:true}).click()
   await page.getByRole('button',{name:'SITE STABILIZER',exact:true}).click();await page.getByRole('button',{name:'ZONE PIPES',exact:true}).click()
   await page.getByRole('button',{name:'100-C-12',exact:true}).click()
-  await expect(page.locator('.job-context')).toContainText('沿用 PDMS 原生图纸');await expect(page.locator('.job-context')).toContainText('2 个切管口 · 已写入交付文件')
+  await expect(page.locator('.job-context')).toContainText('保留来源布局');await expect(page.locator('.job-context')).toContainText('2 个切管口 · 已写入交付文件')
   await expect(page.getByRole('link',{name:'下载切管 IDF',exact:true})).toBeVisible()
   await expect(page.getByText('材质尚未通过分段校验',{exact:true})).toHaveCount(0)
   await page.getByRole('tab',{name:'图纸预览',exact:true}).click()

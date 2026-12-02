@@ -49,6 +49,8 @@ def native_jobs(database, project_id, *, ref=None, zone_id=None):
 def has_native_bundle(item, origin):
     files = origin.get('bundle', {}).get('files', [])
     extensions = {Path(file['name']).suffix.casefold() for file in files}
+    if item['mode'] == 'restore' and origin.get('format') == 'idf':
+        return len(files) == 1 and extensions == {'.idf'}
     return item['mode'] == 'paired' and origin.get('format') == 'idf+plt+hit' and {'.idf', '.plt', '.hit'} <= extensions
 
 

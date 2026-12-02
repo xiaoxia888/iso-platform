@@ -38,7 +38,16 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
   useEffect(()=>{if(data)tree.syncListingIds(tree.listingSignature,data.job_ids)},[data?.job_ids,tree.listingSignature])
   const summary=data?.summary||{total:0,error:0,review:0,pending:0,ok:0}
   const targetCount=tree.hasSelection?(tree.mode==='node'?summary.total:tree.checked.size):0
-  const exportScope=async(kind:string,scope=tree.scope,operationId?:string)=>{setExporting(true);try{await api.scopeExport(scope,kind,operationId)}catch(error){toast.error((error as Error).message)}finally{setExporting(false)}}
+  const exportScope=async(kind:string,scope=tree.scope,operationId?:string)=>{
+    setExporting(true)
+    try {
+      await api.scopeExport(scope,kind,operationId)
+    } catch(error) {
+      toast.error((error as Error).message)
+    } finally {
+      setExporting(false)
+    }
+  }
   const openReport=async()=>{if(tree.health.import_report)try{setReport(await api.importReport(tree.health.import_report.id))}catch(error){toast.error((error as Error).message)}}
   const ids=data?.items.map(row=>row.id)||[]
   const checked=ids.length>0&&ids.every(id=>tree.checked.has(id))?true:ids.some(id=>tree.checked.has(id))?'indeterminate':false
@@ -57,6 +66,7 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
       <Button size="sm" variant="outline" disabled={disabled||!targetCount} onClick={()=>{void tree.run('material-number')}}><Tags data-icon="inline-start"/>元件编号</Button>
       <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" disabled={disabled||!targetCount}><CheckCheck data-icon="inline-start"/>专项标注<ChevronDown data-icon="inline-end"/></Button></DropdownMenuTrigger><DropdownMenuContent><DropdownMenuGroup><DropdownMenuLabel>作用于当前选择范围</DropdownMenuLabel>{(['support','valve','flange'] as const).map(kind=><DropdownMenuItem key={kind} onSelect={()=>{void tree.run('number',kind,true)}}>生成／更新{objectLabels[kind]}编号</DropdownMenuItem>)}</DropdownMenuGroup><DropdownMenuSeparator/><DropdownMenuGroup>{(['support','valve','flange'] as const).map(kind=><DropdownMenuItem key={kind} onSelect={()=>{void tree.run('number',kind,false)}}>取消{objectLabels[kind]}标注</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
       <Button size="sm" disabled={disabled||!targetCount} onClick={()=>{void tree.run('draw')}}><FileOutput data-icon="inline-start"/>生成图纸</Button>
+      <Button size="sm" variant="outline" disabled={disabled||!targetCount} onClick={()=>{void tree.run('fabrication')}}>生成预制管段图</Button>
       <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" disabled={disabled||exporting||!targetCount}><Download data-icon="inline-start"/>{exporting?'导出中…':'导出'}<ChevronDown data-icon="inline-end"/></Button></DropdownMenuTrigger>
         <DropdownMenuContent>
           <DropdownMenuGroup>{([['welds-xlsx','焊口表（Excel）'],['welds','焊口表（CSV）'],['materials-xlsx','材料表（Excel）'],['materials','材料表（CSV）'],['cuts-xlsx','切管表（Excel）'],['cuts','切管表（CSV）'],['support','支架表'],['valve','阀门表'],['flange','法兰表'],['drawings','图纸与交付包']] as const).map(([kind,label])=>

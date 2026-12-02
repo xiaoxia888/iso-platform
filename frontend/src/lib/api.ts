@@ -53,14 +53,15 @@ export const api = {
       'welds-xlsx': '焊口表.xlsx', welds: '焊口表.csv', support: '支架表.csv', valve: '阀门表.csv', flange: '法兰表.csv',
       'materials-xlsx': '材料表.xlsx', materials: '材料表.csv',
       'cuts-xlsx': '切管表.xlsx', cuts: '切管表.csv',
-      'material-errors': '材质错误清单.xlsx', drawings: '所选图纸.zip',
+      'material-errors': '材质错误清单.xlsx', drawings: '所选图纸.zip', 'fabrication-details': '预制管段图.zip',
     }
     const url=URL.createObjectURL(await response.blob()),anchor=document.createElement('a')
     anchor.href=url;anchor.download=names[kind] || '表格.csv';document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
+    return Number(response.headers.get('X-Fabrication-Failed')) || 0
   },
   readPdms:async(id:string)=>{
     const data=await request<{items:import('./types').PdmsPipeline[];source_format?:string;inventory_scope?:string}>(`/projects/${id}/pdms/read`,{method:'POST'})
-    if(data.source_format!=='idf+plt+hit')throw new Error('当前服务仍使用旧版单 IDF 同步，请关闭旧服务窗口并重新运行 start.cmd，再读取 PDMS。')
+    if(data.source_format!=='idf')throw new Error('当前服务仍使用旧版 PDMS 同步，请关闭旧服务窗口并重新运行 start.cmd，再读取 PDMS。')
     if(data.items.some(row=>!row.sync))throw new Error('当前服务尚未加载同步状态功能，请关闭旧服务窗口并重新运行 start.cmd，再读取 PDMS。')
     if(data.inventory_scope!=='site-zone-pipe')throw new Error('当前服务尚未加载 PDMS 模型树，请关闭旧服务窗口并重新运行 start.cmd。')
     return data

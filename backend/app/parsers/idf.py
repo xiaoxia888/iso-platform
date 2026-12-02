@@ -218,7 +218,11 @@ def parse_idf(data: bytes) -> Pipeline:
             line=first.line, reference=group['reference'], skey=detail.skey or first.skey,
             material=detail.material or first.material, ports=ports, bore=detail.bore or first.bore, segments=segments,
             spec=group.get('spec', pipeline_spec), run_ports=run_ports, branch_ports=branch_ports, branch_ranges=branch_ranges,
-            attributes=group.get('attributes',{}), idf_flags=first.flags, run_return_line=run_return_line))
+            attributes=group.get('attributes',{}), idf_flags=first.flags, run_return_line=run_return_line,
+            record_lines=tuple(record.line for record in group['records']),
+            tapping_point=(first.code == 45 and not first.skey and not group['remaining']
+                           and all(record.skey == 'TESI' for record in group['records'][1:])
+                           and all(a == b == segments[0][0] for a, b in segments))))
     if not components:
         raise InputError('IDF 没有可识别的元件几何记录。')
     boundaries = []

@@ -29,6 +29,14 @@ def text_records(code, value):
     return [f'{code:5d} '+chunks[0], *['   -1 '+chunk for chunk in chunks[1:]]]
 
 
+def source_text_rows(lines, line):
+    # ISODRAFT treats short continuation fields as space-padded when plotting.
+    end = line
+    while end < len(lines) and lines[end].split(maxsplit=1)[:1] == ['-1']:
+        end += 1
+    return lines[line-1:end]
+
+
 def reference_point(component, origin):
     if component.kind in {'elbow', 'bend', 'tee', 'cross', 'olet'}:
         return component.segments[0][1]
@@ -50,9 +58,9 @@ def locator_records(reference, point, origin, kind):
     return [geometry, *text_records(-73, f"##={reference} '{kind}'")]
 
 
-def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False):
-    is_e3d = model.exporter.startswith('AVEVA E3D')
-    has_localized_text = any(record.code < 0 and not decode_pdms_text(record.text).isascii()
+def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False, preserve_native_text=False):
+    is_e3d = not preserve_native_text and model.exporter.startswith('AVEVA E3D')
+    has_localized_text = not preserve_native_text and any(record.code < 0 and not decode_pdms_text(record.text).isascii()
                              for record in model.records
                              if record.code not in {-5, -6, -39, -73, -102, -103, -105, -119})
     if not is_e3d and not has_localized_text and not ensure_weld_locators:
@@ -101,7 +109,9 @@ def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False)
                 labels[token] = content
                 records_text[record.line] = token
             else:
-                records_text[record.line] = UNSAFE_TEXT.sub(encode, content)
+                value = UNSAFE_TEXT.sub(encode, content)
+                if value != record.text:
+                    records_text[record.line] = value
     references, locators, weld_references = {}, dict(model.locators), {}
     by_id = {component.id: component for component in model.components}
     owner_points, return_points = {}, {}
@@ -156,7 +166,11 @@ def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False)
             emit_weld(weld)
 
     context = None
+    weld_with_notes = None
     for record in model.records:
+        if weld_with_notes is not None and record.code not in {-37, -36}:
+            emit(weld_with_notes)
+            weld_with_notes = None
         if record.code >= 0:
             row = original[record.line-1]
             rows.append(row)
@@ -168,20 +182,28 @@ def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False)
             if component:
                 context = component
                 if not component.reference:
-                    emit(component)
+                    if component.kind == 'weld':
+                        # Keep the native connection notes attached to their weld.
+                        # A locator inserted before them can reflow the entire sheet.
+                        weld_with_notes = component
+                    else:
+                        emit(component)
             continue
-        if record.code == -119:
-            rows.extend(text_records(-119, '/Arial Unicode MS' if truetype else record.text))
-            continue
-        value = records_text.get(record.line, record.text)
-        if record.code == -5:
-            value = 'AVEVA PDMS Isodraft Mk12.1.SP4.51'
-        rows.extend(text_records(record.code, value))
+        if record.code == -119 and truetype:
+            rows.extend(text_records(-119, '/Arial Unicode MS'))
+        elif record.code == -5 and truetype:
+            rows.extend(text_records(-5, 'AVEVA PDMS Isodraft Mk12.1.SP4.51'))
+        elif record.line in records_text:
+            rows.extend(text_records(record.code, records_text[record.line]))
+        else:
+            rows.extend(source_text_rows(original, record.line))
         if record.code == -39:
             ref = record.text.strip().lstrip('=')
             component = context if context and context.reference == ref else by_reference.get(ref)
             if component:
                 emit(component)
+    if weld_with_notes is not None:
+        emit(weld_with_notes)
     working = ('\r\n'.join(rows)+'\r\n').encode('gb18030')
     return working, {'adapter': 'e3d-ascii-to-pdms121' if is_e3d else 'pdms-localized-ascii-to-pdms121' if has_localized_text else 'pdms-ascii-anchors-to-pdms121', 'source_exporter': model.exporter,
                      'localized_protocol': 'word-v2' if truetype else None,

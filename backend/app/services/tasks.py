@@ -71,8 +71,8 @@ class DrawingTasks:
 
     def create_native(self, files, origin, project_id, zone_id, *, replaces=(), on_locating=None):
         if origin.get('branch'):
-            raise InputError('同步需要整条管线的原生 IDF 和配套图页。')
-        key, inputs = self.inputs('paired')
+            raise InputError('同步需要整条管线的原生 IDF。')
+        key, inputs = self.inputs('restore' if origin.get('format') == 'idf' else 'paired')
         try:
             for name, data in files:
                 inputs.add_bytes(name, data)
@@ -108,6 +108,8 @@ class DrawingTasks:
                     path = f'PDMS {source_origin["project"]} {source_origin["mdb"]} {source_origin["name"]}'
                     draft.job.update(source_origin=source_origin, source_path=path,
                                      source_warnings=source_origin['bundle']['warnings'])
+                    if source_origin.get('format') == 'idf':
+                        draft.job['drawing_template'] = 'source'
                 drafts.append(draft)
             if replaces:
                 drafts[0].replaces = tuple(dict.fromkeys((*drafts[0].replaces, *replaces)))
@@ -230,9 +232,10 @@ class DrawingTasks:
             if not selected or len(set(selected))!=len(selected) or set(selected)-set(task['job_ids']):
                 raise InputError('请选择当前任务内的管线。')
             children = [self.store.get(job_id) for job_id in selected]
-            if action=='draw' and any(self.jobs.needs_native(child) for child in children):
-                if not self.jobs.settings.public()['available'] or not self.jobs.settings.password():
-                    raise InputError('请先配置 PDMS 引擎；单 IDF 出图时会自动调用。')
+            if action == 'draw':
+                native = next((child for child in children if self.jobs.needs_native(child)), None)
+                if native is not None:
+                    self.jobs.require_drawing_engine(native)
             task.update(state='queued',operation=action,target_job_ids=selected,revision=task['revision']+1,
                         progress={'done':0,'total':len(selected)},result=None,artifacts=[],error='')
             for child in children:

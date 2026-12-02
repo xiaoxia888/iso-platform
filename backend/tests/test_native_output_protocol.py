@@ -7,6 +7,39 @@ from tests.fixtures import geometry, idf, text
 
 
 class NativeOutputTests(TestCase):
+    def test_weld_probe_leaves_native_connection_notes_with_the_weld(self):
+        from app.domain.rules import WeldRules
+        from app.services.welds import build_welds
+
+        source = idf([geometry(120, (4500, 0, 0), (4500, 0, 0), skey='WW'),
+                      text(-37, 'Insert Depth: 0mm'), text(-37, 'Insert Connection'), text(-36, '')])
+        welds, _ = build_welds(parse_idf(source), WeldRules())
+        weld = next(row for row in welds if row['xyz_mm'][0] == 4500)
+        with TemporaryDirectory() as temporary:
+            audit = {}
+            transfer = prepare_transfer(source, Path('C:/PDMS'), Path(temporary), audit, [weld],
+                                        preserve_native=True, locator_probe=True)
+            records = parse_idf(transfer.read_bytes()).records
+        reference = audit['weld_references'][weld['weld_id']]
+        anchor = next(index for index, record in enumerate(records) if record.code == -73 and reference in record.text)
+        self.assertEqual([row.code for row in records[anchor-5:anchor+1]], [120, -37, -37, -36, 149, -73])
+
+    def test_native_text_records_keep_their_physical_continuations(self):
+        from app.domain.rules import WeldRules
+        from app.services.welds import build_welds
+
+        description = ['  -21 R ANSI B16.9', '   -1 BW SCH40 ASTM']
+        source = idf(description)
+        welds, _ = build_welds(parse_idf(source), WeldRules())
+        for preserve_native in (False, True):
+            with self.subTest(preserve_native=preserve_native), TemporaryDirectory() as temporary:
+                payload = prepare_transfer(source, Path('C:/PDMS'), Path(temporary), {}, welds,
+                                           preserve_native=preserve_native).read_bytes()
+                self.assertIn('\r\n'.join(description).encode('ascii'), payload)
+                if preserve_native:
+                    self.assertEqual(next(row.text for row in parse_idf(payload).records if row.code == -119), '/original/font')
+                    self.assertNotIn(b'COMPONENT_', payload)
+
     def test_flow_arrow_stays_outside_the_leading_support_block(self):
         pipe = geometry(100, b=(4500, 0, 0), material=1)
         for point, reordered in (((50, 0, 0), True), ((50, 20, 0), False)):

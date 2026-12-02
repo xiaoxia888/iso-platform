@@ -54,7 +54,7 @@ def batch_environment(scratch):
     return environment
 
 
-def run_batch(install, module, settings, password, macro, directory, progress=lambda *_: None):
+def run_batch(install, module, settings, password, macro, directory, progress=lambda *_: None, *, check_cancel=None):
     if module not in {'IsoDraft', 'Paragon','Design'}:
         raise InputError('不支持的 PDMS 模块。')
     if not password:
@@ -77,7 +77,20 @@ def run_batch(install, module, settings, password, macro, directory, progress=la
         reader.start()
         progress('PDMS 已启动。')
         try:
-            process.wait(timeout=settings.get('timeout_seconds', 180))
+            timeout = settings.get('timeout_seconds', 180)
+            if check_cancel is None:
+                process.wait(timeout=timeout)
+            else:
+                deadline = started + timeout
+                while process.poll() is None:
+                    check_cancel()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(module, timeout)
+                    try:
+                        process.wait(timeout=min(remaining, .5))
+                    except subprocess.TimeoutExpired:
+                        continue
         except subprocess.TimeoutExpired as error:
             raise InputError('PDMS 运行超时，已终止本任务的引擎进程。') from error
         finally:

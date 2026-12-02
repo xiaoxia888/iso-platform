@@ -1,14 +1,47 @@
 """Platform-owned ISODRAFT options referenced by shared drawing profiles."""
 from base64 import b64encode, b64decode
 from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+import re
 import uuid
 
 from app.domain.models import ConflictError, InputError
-from app.engines.iso_options import isolated_options, valid_option_name
+from app.engines.iso_options import isolated_options, read_option_file, valid_option_name
 from app.services.storage import timestamp
 
 
 KIND = 'pdms-template'
+
+
+def source_options_path(store, project_id, digest):
+    return store.root / 'pdms-source' / project_id / 'options' / (digest + '.met')
+
+
+def is_synced_idf(job):
+    origin = job.get('source_origin') or {}
+    return origin.get('kind') == 'pdms' and origin.get('format') == 'idf'
+
+
+def synchronized_settings(settings, job):
+    origin = job['source_origin']
+    return dict(settings, project=origin['project'], mdb=origin['mdb'], user=origin['user'],
+                install=origin.get('engine_install') or settings['install'])
+
+
+def synchronized_options(store, job):
+    origin = job['source_origin']
+    digest = origin.get('options_sha256', '')
+    if re.fullmatch(r'[0-9a-f]{64}', digest):
+        snapshot = source_options_path(store, job['project_id'], digest)
+        original = Path(origin.get('options_file') or '')
+        candidates = (snapshot, original) if original.is_absolute() else (snapshot,)
+        for path in candidates:
+            if path.is_file():
+                data = read_option_file(path)
+                if sha256(data).hexdigest() == digest:
+                    return data
+    raise InputError('找不到与本次同步一致的 PDMS 出图配置，请重新同步管线。')
 
 
 def template_record(store, key):

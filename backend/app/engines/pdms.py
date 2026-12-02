@@ -13,6 +13,7 @@ from app.engines.localized_text import normalize_pdf_pages, restore_unicode
 from app.engines.templates import apply_template
 from app.engines.pipe_cuts import embed_pipe_cuts, restore_original_ids
 from app.engines.idf_format import arrange_pipe_start_supports, normalize_transfer_fields, normalize_working_geometry
+from app.engines.iso_options import isolated_options
 from app.engines.diagnostics import native_diagnostics, pdms_error
 from app.engines.component_locators import component_locators
 from app.parsers.idf import parse_idf
@@ -63,16 +64,21 @@ def replace_text_record(lines, code, text):
     lines[start:end] = replacement
 
 
-def prepare_transfer(data, install, directory, audit=None, welds=(), template_id='source'):
+def prepare_transfer(data, install, directory, audit=None, welds=(), template_id='source', *,
+                     preserve_native=False, locator_probe=False, suppress_weld_numbers=False):
     if not str(directory).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(directory)):
         raise InputError('PDMS 临时目录必须使用英文路径，请设置 PDMS_ISO_ENGINE_ROOT。')
     data, model, translated, cuts = embed_pipe_cuts(data, parse_idf(data), welds)
-    data = normalize_transfer_fields(data, model)
+    if not preserve_native:
+        data = normalize_transfer_fields(data, model)
     (directory/'drawing-model.idf').write_bytes(data)
-    data, adaptation = prepare_ascii_transfer(data, model, translated,
-                         ensure_weld_locators=bool(translated))
-    data, component_audit = component_locators(data, model, cuts.get('_component_origins'))
-    adaptation.update(component_audit)
+    adaptation = {}
+    if not preserve_native or locator_probe:
+        data, adaptation = prepare_ascii_transfer(data, model, translated,
+                             ensure_weld_locators=bool(translated), preserve_native_text=preserve_native)
+        if not preserve_native:
+            data, component_audit = component_locators(data, model, cuts.get('_component_origins'))
+            adaptation.update(component_audit)
     restore_original_ids(adaptation, cuts)
     for cut in cuts['embedded_cuts']:
         adaptation.setdefault('weld_references', {})[cut['weld_id']] = cut['reference']
@@ -80,22 +86,30 @@ def prepare_transfer(data, install, directory, audit=None, welds=(), template_id
     if audit is not None:
         audit.update(adaptation)
         audit.update(template_audit)
-    data, geometry_audit = normalize_working_geometry(data)
+    geometry_audit = {}
+    if not preserve_native:
+        data, geometry_audit = normalize_working_geometry(data)
     transfer_model = parse_idf(data)
-    lines = arrange_pipe_start_supports(data.removeprefix(b'\xef\xbb\xbf').splitlines(), transfer_model)
+    lines = data.removeprefix(b'\xef\xbb\xbf').splitlines()
+    if not preserve_native:
+        lines = arrange_pipe_start_supports(lines, transfer_model)
     # PROCESS TRANSFERFILE restores the file's output switches, overriding the
     # macro's FILE/HYPERPLANT commands. CHECK exports can have both disabled.
     # Keep layout and units, but always request the paired protocol we consume.
     effective_options = transfer_model.options.copy()
     effective_options[70], effective_options[73] = 17, 1
+    if suppress_weld_numbers:
+        # The saved WELDNUMBERS word also takes effect during PROCESS.
+        effective_options[52] = 0
     lines[:10] = [''.join(f'{value:8d}' for value in effective_options[i:i+14]).encode('ascii') for i in range(0, 140, 14)]
     if audit is not None:
         audit.update(effective_options=effective_options, **geometry_audit)
-    resources = {-102: directory/'drawing', -103: install/'isdsymbol.txt',
-                 -105: directory/'messages.txt', -119: install/'f0890111901'}
-    for code, path in resources.items():
-        use_truetype = bool(adaptation.get('localized_protocol'))
-        replace_text_record(lines, code, '/Arial Unicode MS' if code == -119 and use_truetype else '/'+path.as_posix())
+    replace_text_record(lines, -102, '/'+(directory/'drawing').as_posix())
+    replace_text_record(lines, -105, '/'+(directory/'messages.txt').as_posix())
+    if not preserve_native:
+        replace_text_record(lines, -103, '/'+(install/'isdsymbol.txt').as_posix())
+        font = '/Arial Unicode MS' if adaptation.get('localized_protocol') else '/'+(install/'f0890111901').as_posix()
+        replace_text_record(lines, -119, font)
     destination = directory/'transfer.idf'
     destination.write_bytes(b'\r\n'.join(lines)+b'\r\n')
     return destination
@@ -113,27 +127,43 @@ def transfer_failure_message(data, log):
     return 'PDMS 未确认目标管线成功出图，请查看脱敏引擎日志。'
 
 
-def restore_idf(data, pipeline, settings, password, directory, progress=lambda *_: None, welds=(), template_id='source'):
-    install, options = validate_settings(settings)
+def restore_idf(data, pipeline, settings, password, directory, progress=lambda *_: None, welds=(), template_id='source', *,
+                source_options=None, locator_probe=False, check_cancel=None, suppress_weld_numbers=False):
+    preserve_native = source_options is not None
+    if preserve_native:
+        install = validate_connection(settings)
+        options = directory/'options.met'
+        template_id = 'source'
+    else:
+        install, options = validate_settings(settings)
     directory.mkdir(parents=True, exist_ok=False)
+    if preserve_native:
+        options.write_bytes(isolated_options(source_options))
     scratch = directory/'scratch'
     adaptation = {}
-    transfer = prepare_transfer(data, install, directory, adaptation, welds, template_id)
+    transfer = prepare_transfer(data, install, directory, adaptation, welds, template_id,
+                                preserve_native=preserve_native, locator_probe=locator_probe,
+                                suppress_weld_numbers=suppress_weld_numbers)
     macro = directory/'render.mac'
-    macro.write_text(f'$M "{options.as_posix()}"\n'
+    initialize = 'TTFONT INIT\n' if preserve_native else ''
+    weld_commands = 'WELDNUMBERS OFF\nWELDID OFF\n' if suppress_weld_numbers else ''
+    macro.write_text(f'{initialize}$M "{options.as_posix()}"\n{weld_commands}'
                      f'FILE AND DXF PDF "{(directory/"drawing").as_posix()}" SINGLE\n'
                      'HYPERPLANT ON\n'
                      f'PROCESS TRANSFERFILE "{transfer.as_posix()}"\nFINISH\n', encoding='ascii')
     started = time.monotonic()
     message_files = (directory/'messages.txt', scratch/'mess')
     try:
-        exit_code, _ = run_batch(install, 'IsoDraft', settings, password, macro, directory, progress)
+        options = {'check_cancel': check_cancel} if check_cancel is not None else {}
+        exit_code, _ = run_batch(install, 'IsoDraft', settings, password, macro, directory, progress, **options)
     except InputError as error:
         raise pdms_error(str(error), append_engine_messages(directory, password, *message_files)) from error
     text = append_engine_messages(directory, password, *message_files)
     if exit_code or 'Plotted' not in text or pipeline not in text:
         raise pdms_error(transfer_failure_message(data, text), text)
     warnings = native_diagnostics(text)
+    if preserve_native and re.search(r'ERROR opening underlay plotfile|The underlay option has been switched off', text, re.I):
+        raise pdms_error('原项目图框底图不可用，未生成图纸。', text)
     normalize_pdf_pages(directory)
     if adaptation.get('localized_labels'):
         adaptation['localized_occurrences'] = restore_unicode(directory, adaptation['localized_labels'])

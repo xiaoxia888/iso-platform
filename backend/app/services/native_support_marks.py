@@ -10,9 +10,9 @@ def dot(a, b):
     return sum(x*y for x, y in zip(a, b))
 
 
-def tube_strokes(plot):
+def tube_strokes(plot, *, capture_paths=False, path_lengths=(10, 18)):
     for path in plot.paths:
-        if len(path) not in {10, 18} or path[0] != path[-1]:
+        if len(path) not in path_lengths or path[0] != path[-1]:
             continue
         start = path[0]
         far = max(path, key=lambda p: math.dist(p, start))
@@ -21,16 +21,17 @@ def tube_strokes(plot):
             continue
         offsets = [subtract(p, start) for p in path]
         lengths = [dot(v, axis) for v in offsets]
-        if max(lengths) < 2 or min(lengths) < -.35 or max(abs(cross(v, axis)) for v in offsets) > .75:
+        width_limit = 1.1 if len(path) == 14 else .75
+        if max(lengths) < 2 or min(lengths) < -.35 or max(abs(cross(v, axis)) for v in offsets) > width_limit:
             continue
         end_points = [p for p, t in zip(path, lengths) if t >= max(lengths)-.42]
         if len(end_points) < 3:
             continue
         end = tuple((min(values)+max(values))/2 for values in zip(*end_points))
-        yield start, end
+        yield (start, end, path) if capture_paths else (start, end)
 
 
-def flow_strokes(plot):
+def flow_strokes(plot, *, capture_paths=False):
     """Read a native tube stroke whose pen path starts with a filled flow arrow."""
     for path in plot.paths:
         if len(path) < 26:
@@ -54,7 +55,8 @@ def flow_strokes(plot):
         distance = max(dot(v, axis) for v in tail)
         if (distance >= 3. and min(dot(v, axis) for v in tail) >= -.45
                 and max(abs(cross(v, axis)) for v in tail) <= .58):
-            yield base, tuple(p+direction*distance for p, direction in zip(tip, axis))
+            end = tuple(p+direction*distance for p, direction in zip(tip, axis))
+            yield (base, end, path) if capture_paths else (base, end)
 
 
 def joins_tube_strokes(strokes, point, direction):

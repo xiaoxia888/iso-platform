@@ -75,7 +75,7 @@ def arrange_pipe_start_supports(lines, model):
     return lines[:support_start] + lines[arrow_start:tube_start] + lines[support_start:arrow_start] + lines[tube_start:]
 
 
-def order_wall_branches(lines, model):
+def order_wall_branches(lines, model, *, source_lines=None):
     """Reorder attached wall branches on a proven single straight stock tube."""
     def tube(part):
         return part.code == 100 and part.skey == 'NONE' and len(part.ports) == 2
@@ -126,6 +126,7 @@ def order_wall_branches(lines, model):
                 arrows.append((station, record.line-1))
         flow_lines = {line for _, line in arrows}
         blocks = []
+        positions = []
         previous = 0.
         previous_end = component_fields(records[pipes[0].line].text)[0][:3]
         for station, pipe, attached in sorted(zip(stations, pipes, attachments), key=lambda item: item[0]):
@@ -133,13 +134,19 @@ def order_wall_branches(lines, model):
             values[:3] = previous_end
             previous_end = values[3:6]
             tail = ','+records[pipe.line].text.split(',', 1)[1]
-            blocks.extend(lines[index] for distance, index in arrows if previous <= distance < station)
+            before_pipe = [index for distance, index in arrows if previous <= distance < station]
+            blocks.extend(lines[index] for index in before_pipe)
             blocks.append(format_geometry_values(pipe.code, values, tail).encode('ascii'))
             stop = following[(attached or [pipe])[-1].line]
-            blocks.extend(lines[index] for index in range(pipe.line, stop) if index not in flow_lines)
+            trailing = [index for index in range(pipe.line, stop) if index not in flow_lines]
+            blocks.extend(lines[index] for index in trailing)
+            if source_lines is not None:
+                positions.extend([*before_pipe, pipe.line-1, *trailing])
             previous = station
         if len(blocks) == last-first:
             updated[first:last] = blocks
+            if source_lines is not None:
+                source_lines[first:last] = positions
             count += 1
     return updated, count
 

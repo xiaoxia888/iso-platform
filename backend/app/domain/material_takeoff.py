@@ -11,7 +11,7 @@ TAGGED_FITTING = re.compile(r'[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+', re.I)
 
 
 def excluded_from_materials(part):
-    return (part.kind in {'weld', 'support'} or part.skey.upper() in SUPPORT_KEYS
+    return (part.kind in {'weld', 'support'} or part.tapping_point or part.skey.upper() in SUPPORT_KEYS
             or part.idf_flags in NON_MATERIAL_FLAGS
             or (part.kind == 'instrument' and part.idf_flags == '1000000')
             or any(NO_MATERIAL_ATTRIBUTE.search(value) for value in part.attributes.values()))

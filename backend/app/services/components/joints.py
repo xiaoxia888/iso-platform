@@ -26,18 +26,23 @@ def face(text):
     return match[0] if match else ''
 
 
+def gasket_bolts(model):
+    # IDF115 belongs to its preceding110 before another physical component.
+    bolts={};current=None
+    for part in sorted(model.components,key=lambda p:p.line):
+        if part.kind=='gasket':current=part.id;bolts[current]=[]
+        elif part.kind=='bolt':
+            if current:bolts[current].append(part)
+        else:current=None
+    return bolts
+
+
 def flange_groups(model):
     parts=model.components
     managed={p.id:p for p in parts if p.kind=='flange'}
     resolver=ConnectionResolver(model)
     used=set();groups=[];partial={}
-    # IDF115 belongs to its preceding110 before another physical component.
-    bolts={};current=None
-    for part in sorted(parts,key=lambda p:p.line):
-        if part.kind=='gasket':current=part.id;bolts[current]=[]
-        elif part.kind=='bolt':
-            if current:bolts[current].append(part)
-        else:current=None
+    bolts=gasket_bolts(model)
     for gasket in (p for p in parts if p.kind=='gasket' and len(p.ports)==2):
         sides=[]
         for point in gasket.ports:

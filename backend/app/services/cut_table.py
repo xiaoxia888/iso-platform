@@ -59,11 +59,13 @@ def cut_table_rows(service, jobs, *, include_pipeline=False):
             yield {'id': stable_id(job['id'], piece.key), 'cells': cells}
 
 
-def measured_pieces(model, job):
-    cuts = (job.get('segmentation') or {}).get('cuts', ())
+def measured_pieces(model, job, *, pieces=None):
+    if pieces is None:
+        cuts = (job.get('segmentation') or {}).get('cuts', ())
+        pieces = material_inventory(model, job['welds'], cuts=cuts)
     numbers = {row['weld_id']: row.get('number', '') for row in job['welds']}
     seen = set()
-    for piece in material_inventory(model, job['welds'], cuts=cuts):
+    for piece in pieces:
         if not counted_tube(piece.part) or piece.key in seen:
             continue
         seen.add(piece.key)

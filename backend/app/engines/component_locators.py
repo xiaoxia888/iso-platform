@@ -1,6 +1,6 @@
 """Publish component-anchor HIT markers independently of weld markers."""
 from app.domain.models import InputError
-from app.engines.e3d import locator_records,reference_point
+from app.engines.e3d import locator_records,reference_point,source_text_rows
 from app.parsers.idf import parse_idf
 from app.parsers.text import decode_text
 
@@ -31,7 +31,6 @@ def component_locators(data,source_model,origins=None):
                 if not context[0].reference:emit(context)
             elif record.line in {p.line for p in current.components}:context=None
         else:
-            from app.engines.e3d import text_records
-            rows.extend(text_records(record.code,record.text))
+            rows.extend(source_text_rows(lines, record.line))
             if record.code==-39 and context and record.text.strip().lstrip('=')==context[0].reference:emit(context)
     return ('\r\n'.join(rows)+'\r\n').encode('gb18030'),{'component_locator_protocol':PROTOCOL,'component_references':references}

@@ -10,6 +10,7 @@ from app.engines.pdms import prepare_transfer
 from app.engines.pipe_cuts import embed_pipe_cuts
 from app.parsers.idf import parse_idf
 from app.parsers.text import decode_text
+from app.services.fabrication_idf import prepare_spool_source
 from app.services.welds import build_welds
 from tests.fixtures import geometry, idf, text
 
@@ -41,6 +42,14 @@ class IdfCompatibilityTests(unittest.TestCase):
                          {part.reference: part.ports for part in after.components if part.code == 40})
         self.assertEqual([(part.ports[0][0], part.ports[1][0]) for part in after.components if part.code == 100],
                          [(0., 3000.), (3000., 4000.), (4000., 6000.)])
+
+        owners = [part.id for part in before.components if part.code == 100]
+        cut = {'weld_id': 'stock-cut', 'number': '7S', 'kind': 'bw', 'source': 'split',
+               'xyz_mm': [3500., 0., 0.], 'component_ids': owners, 'stock_component_ids': owners}
+        _, spool, origins = prepare_spool_source(source, [cut])
+        self.assertEqual([(part.ports[0][0], part.ports[1][0]) for part in spool.components if part.code == 100],
+                         [(0., 3000.), (3000., 3500.), (3500., 4000.), (4000., 6000.)])
+        self.assertTrue(all(origins[part.id] in owners for part in spool.components if part.code == 100))
 
     def test_material_extension_fields_do_not_shift_skey_or_flags(self):
         model = parse_idf(CES.read_bytes())

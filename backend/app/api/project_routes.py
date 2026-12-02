@@ -69,7 +69,7 @@ def read(project_id:str,request:Request):
     state.reconcile_removed()
     states=state.listing(rows)
     return {'items':[dict(row,sync=states[row['ref']]) for row in rows],
-            'source_format':'idf+plt+hit', 'inventory_scope':'site-zone-pipe'}
+            'source_format':'idf', 'inventory_scope':'site-zone-pipe'}
 
 @router.get('/projects/{project_id}/pdms/status')
 def pdms_status(project_id:str,request:Request):

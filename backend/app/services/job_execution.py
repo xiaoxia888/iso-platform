@@ -19,6 +19,7 @@ from app.engines.pipe_cuts import CUT_PROTOCOL, embed_pipe_cuts, native_cuts_mat
 from app.engines.idf_format import normalize_working_geometry
 from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
+from app.services.pdms_templates import is_synced_idf, synchronized_options, synchronized_settings
 from app.services.prefabrication import public_report
 from app.services.drawing_delivery import DELIVERY_FORMAT, write_delivery
 from app.services.cut_table import verified_printed_table
@@ -40,9 +41,13 @@ def restore_job(service, job, engine):
     engine_directory = engine_root/job['id']/uuid.uuid4().hex
     job = service.store.mutate(job['id'], lambda row: row.update(engine_run_dir=str(engine_directory), engine_attempted=True))
     service.rebuild(job)
-    _, audit = engine((directory/'source.idf').read_bytes(), job['name'], service.settings.value,
-                      service.settings.password(), engine_directory, welds=deepcopy(job['welds']),
-                      template_id=job.get('drawing_template', 'source'))
+    settings = service.settings.value
+    options = {'template_id': job.get('drawing_template', 'source')}
+    if is_synced_idf(job):
+        settings = synchronized_settings(settings, job)
+        options.update(template_id='source', source_options=synchronized_options(service.store, job))
+    _, audit = engine((directory/'source.idf').read_bytes(), job['name'], settings,
+                      service.settings.password(), engine_directory, welds=deepcopy(job['welds']), **options)
     audit['end_weld_ids'] = sorted(end_weld_ids(job))
     generated = directory/'generated'/engine_directory.name
     generated.mkdir(parents=True)
@@ -154,7 +159,8 @@ def render_job(service, job, renderer):
         raise InputError('焊口未能排布到图纸上，未发布空标注结果，请检查图幅和定位。')
     source = (directory/'source.idf').read_bytes()
     modified, _, _, _ = embed_pipe_cuts(source, parse_idf(source), job['welds'])
-    modified, _ = normalize_working_geometry(modified)
+    if not is_synced_idf(job):
+        modified, _ = normalize_working_geometry(modified)
     (destination/'drawing.idf').write_bytes(modified)
     if edited_files:
         edited_bundle = destination/'paired-cuts'

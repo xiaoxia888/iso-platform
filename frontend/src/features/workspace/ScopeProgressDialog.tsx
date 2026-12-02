@@ -3,9 +3,10 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription,DialogFo
 import {Progress} from '@/components/ui/progress'
 import {Alert,AlertTitle,AlertDescription} from '@/components/ui/alert'
 import {Download,LoaderCircle} from 'lucide-react'
+import {api} from '@/lib/api'
 import {scopeOperationActive,type ScopeOperation} from '@/lib/types'
 
-export const scopeActionLabels={parse:'解析 IDF',classify:'划分 S/F 口',segment:'管线分段',draw:'生成图纸',number:'专项标注','weld-number':'焊口编号','material-number':'元件编号','locate-welds':'焊口定位'}
+export const scopeActionLabels={parse:'解析 IDF',classify:'划分 S/F 口',segment:'管线分段',draw:'生成图纸',fabrication:'生成预制管段图',number:'专项标注','weld-number':'焊口编号','material-number':'元件编号','locate-welds':'焊口定位'}
 
 export function scopeProgressDisplay(operation: ScopeOperation) {
   const busy = scopeOperationActive(operation.status)
@@ -23,8 +24,10 @@ export function scopeProgressDisplay(operation: ScopeOperation) {
     queued:'排队中',running:'处理中',stopping:'正在停止',stopped:'已停止',
     completed:'已完成',partial:'部分完成',failed:'执行失败',timed_out:'超时停止',interrupted:'已中断',
   } as Record<string,string>)[operation.status] || '已结束'
+  const phaseUnit = operation.action==='fabrication' ? '个管段'
+    : operation.action==='classify'&&phase?.step===2 ? '条规则' : '条管线'
   const phaseText = operation.phase && phase?.total && (operation.action==='classify'||operation.current_pipeline)
-    ? `${operation.phase} · ${phase.done}/${phase.total} ${operation.action==='classify'&&phase.step===2?'条规则':'条管线'}`
+    ? `${operation.phase} · ${phase.done}/${phase.total} ${phaseUnit}`
     : operation.phase
   return {busy,percent,count,status,phaseText}
 }
@@ -57,10 +60,14 @@ export function ScopeProgressDialog({operation,exporting,stopping,pollUnavailabl
       {pollUnavailable&&busy?<p className="text-muted-foreground">暂时无法读取进度，正在重试。</p>:null}
     </div>
     {operation.error?<Alert variant="destructive"><AlertDescription>{operation.error}</AlertDescription></Alert>:null}
+    {operation.action==='fabrication'&&operation.status==='partial'?<p className="text-sm text-muted-foreground">部分管段未完成，原因见下载包中的管段索引。</p>:null}
     {operation.action==='segment'&&p.failed>0?<Alert><AlertTitle>部分管线的材质需要维护</AlertTitle><AlertDescription>可下载一个 Excel 错误清单，维护材质库后重新执行管线分段。失败管线的原焊口表保留。</AlertDescription></Alert>:null}
     {!busy&&locations?.remaining?<p className="text-sm text-muted-foreground">在焊口表按「未定位／有歧义」筛选，可在「标注检查」列查看原因。</p>:null}
     <DialogFooter>
       {operation.action==='segment'&&p.failed>0?<Button variant="outline" disabled={exporting} onClick={onDownload}><Download data-icon="inline-start"/>{exporting?'导出中…':'下载错误清单'}</Button>:null}
+      {operation.artifacts.includes('fabrication.zip')?<Button variant="outline" asChild>
+        <a href={api.scopeOperationFile(operation.id,'fabrication.zip')} download><Download data-icon="inline-start"/>下载预制管段图</a>
+      </Button>:null}
       {busy&&(operation.can_stop||stopPending)?<Button variant="destructive" disabled={stopPending} onClick={onStop}>{stopPending?'正在停止…':'停止任务'}</Button>:null}
       <Button onClick={onClose}>{busy?'后台运行':'完成'}</Button>
     </DialogFooter>

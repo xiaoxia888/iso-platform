@@ -24,7 +24,7 @@ from app.services.components.tables import COLUMNS
 from app.services.components.state import selection,job_unit
 from app.domain.weld_table import FIELDS, is_cross_line_supplement, local_weld_materials, table_cells
 from app.engines.catalogue import export_catalogue
-from app.engines.pdms import restore_idf
+from app.engines.pdms import restore_idf, validate_connection
 from app.engines.pipe_cuts import native_cuts_match, pipe_cut_rows
 from app.engines.weld_locators import needs_locator_update
 from app.parsers.idf import parse_idf
@@ -53,6 +53,7 @@ from app.services.job_execution import restore_job, render_job
 from app.services.prefabrication import classify_job,classify_jobs,public_report,refresh_segments
 from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
+from app.services.pdms_templates import is_synced_idf, synchronized_settings
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
 ANALYSIS_VERSION = 'idf-connection-v16'
@@ -389,7 +390,7 @@ class Jobs:
                 DrawingTree(self.store,self.projects).binding(job['zone_id'],project_id)
             if not project['enabled']:
                 raise InputError('该项目已停用。')
-            template = project['drawing_template'] if job['mode']=='restore' else 'source'
+            template = project['drawing_template'] if job['mode']=='restore' and not is_synced_idf(job) else 'source'
             layout_changed = template != job.get('drawing_template','source')
             job.update(project_id=project['id'], project_name=project['name'], project_revision=project['revision'],
                        rules=deepcopy(project['rules']),rules_overridden=False, drawing_template=template,
@@ -478,6 +479,8 @@ class Jobs:
             require_idle(job, revision)
             if template_id == job.get('drawing_template', 'source'):
                 return
+            if is_synced_idf(job):
+                raise InputError('PDMS 同步管线沿用同步时的工程出图配置。更换模板后请重新同步。')
             if job['mode'] != 'restore':
                 raise InputError('配套 PLT／HIT 已完成排版；请以单 IDF 模式创建任务，再选择模板重新还原。')
             job.update(drawing_template=template_id, bundle_dir='', generated_inputs=[], engine_audit={})
@@ -562,14 +565,12 @@ class Jobs:
             if action not in {'parse','classify'}:
                 self.require_materials(job)
             if action in {'parse', 'draw','classify'}:
-                if action == 'draw' and self.needs_native(job) and (
-                    not self.settings.public()['available'] or not self.settings.password()):
-                    raise InputError('请先在引擎设置中配置 PDMS，单 IDF 出图会自动调用该引擎。')
+                if action == 'draw' and self.needs_native(job):
+                    self.require_drawing_engine(job)
             elif action == 'restore':
                 if job['mode'] != 'restore':
                     raise InputError('配套文件任务不需要调用 PDMS。')
-                if not self.settings.public()['available'] or not self.settings.password():
-                    raise InputError('请先在引擎设置中配置 PDMS 路径和登录信息。')
+                self.require_drawing_engine(job)
             elif action == 'render':
                 if branch_location_conflicts(job['welds']):
                     raise InputError('支管台根部与支管端的纸面定位重合，请先更新焊口定位。')
@@ -588,13 +589,22 @@ class Jobs:
             raise InputError('导入焊口表尚未通过校验：'+'；'.join(job['table_errors'][:8]))
         validate_numbers([row for row in job['welds'] if row.get('number')], WeldRules.model_validate(job['rules']))
 
+    def require_drawing_engine(self, job):
+        if is_synced_idf(job):
+            validate_connection(synchronized_settings(self.settings.value, job))
+            if self.settings.password():
+                return
+        elif self.settings.public()['available'] and self.settings.password():
+            return
+        raise InputError('请先在引擎设置中配置 PDMS 路径和登录信息。')
+
     def needs_native(self, job):
         if job['mode'] != 'restore':
             return False
         audit = job.get('engine_audit', {})
         if (not job.get('bundle_dir') or not native_cuts_match(job) or branch_location_conflicts(job['welds'])
                 or ('end_weld_plan' in job and end_weld_ids(job) != set(audit.get('end_weld_ids', [])))
-                or (any(row.get('enabled') for row in job.get('component_objects', []))
+                or (not is_synced_idf(job) and any(row.get('enabled') for row in job.get('component_objects', []))
                     and audit.get('component_locator_protocol') != 'component-context-v1')):
             return True
         return (audit.get('weld_locator_protocol') in {'port-context-v2', 'port-context-v3'}
@@ -603,7 +613,7 @@ class Jobs:
     def parse_current(self, job):
         project = self.projects.get(job['project_id'], include_deleted=True)
         if project['enabled'] and not project.get('deleted_at'):
-            template = project['drawing_template'] if job['mode'] == 'restore' else 'source'
+            template = project['drawing_template'] if job['mode'] == 'restore' and not is_synced_idf(job) else 'source'
             if template != job.get('drawing_template', 'source'):
                 job.update(bundle_dir='', generated_inputs=[], engine_audit={})
                 for row in [*job['welds'],*job.get('component_objects',[])]:row.update(location=None, location_status='unresolved')

@@ -2,6 +2,7 @@
 import json
 import logging
 from pathlib import Path
+from shutil import copyfileobj
 from threading import Event
 from time import monotonic
 import uuid
@@ -15,8 +16,9 @@ from app.services.storage import timestamp
 from app.services.workspace_scope import selected_ids
 from app.services.task_exports import export_task, result_versions
 
-ACTIONS={'parse':'解析 IDF','draw':'生成图纸','classify':'划分 S/F 口','segment':'管线分段','number':'专项标注','weld-number':'焊口编号','material-number':'元件编号'}
+ACTIONS={'parse':'解析 IDF','draw':'生成图纸','fabrication':'生成预制管段图','classify':'划分 S/F 口','segment':'管线分段','number':'专项标注','weld-number':'焊口编号','material-number':'元件编号'}
 ACTIVE = {'queued', 'running', 'stopping'}
+STOPPABLE = {*CALCULATIONS, 'fabrication'}
 RESTARTED = '服务关闭中断了范围操作，可重新执行。'
 
 
@@ -42,7 +44,7 @@ class WorkspaceOperations:
 
     def public(self,row):
         data = {k:v for k,v in row.items() if k not in {'job_ids','rows','artifact_dir','versions','previous_states'}}
-        data['can_stop'] = (row['action'] in CALCULATIONS and row['status'] in {'queued','running'}
+        data['can_stop'] = (row['action'] in STOPPABLE and row['status'] in {'queued','running'}
                             and row['progress']['done'] < row['progress']['total'])
         return data
 
@@ -63,7 +65,7 @@ class WorkspaceOperations:
             row={'id':key,'project_id':scope.project_id,'scope':scope.model_dump(),'action':action,'object_type':object_type,
                  'enabled':enabled,'status':'queued','created_at':timestamp(),'progress':{'done':0,'total':len(ids),'success':0,'failed':0},
                  'job_ids':ids,'rows':[],'error':'','current_pipeline':'','artifacts':[],'result':None,'revision':1}
-            if action in CALCULATIONS:
+            if action in STOPPABLE:
                 row['previous_states'] = {job['id']: {'status':job['status'], 'error':job.get('error','')} for job in jobs}
             for job in jobs:
                 job.update(status='queued', scope_busy=True, bulk_operation_id=key, error='')
@@ -82,7 +84,7 @@ class WorkspaceOperations:
             operation = self.get(key)
             if operation['status'] not in ACTIVE or operation['status'] == 'stopping':
                 return self.public(operation)
-            if operation['action'] not in CALCULATIONS:
+            if operation['action'] not in STOPPABLE:
                 raise ConflictError('此操作暂不支持停止。')
             if operation['status'] == 'queued':
                 self.finish(operation, 'stopped')
@@ -100,12 +102,14 @@ class WorkspaceOperations:
             operation['status'] = 'running'
             self.save(operation)
             stop = None
-            if action in CALCULATIONS:
+            if action in STOPPABLE:
                 stop = self.stop_requests[key] = Event()
         status = 'failed'
         error_message = ''
         try:
-            if stop is not None:
+            if action == 'fabrication':
+                self.execute_fabrication(operation, stop)
+            elif stop is not None:
                 self.execute_calculation(operation, stop)
             else:
                 for job_id in operation['job_ids']:
@@ -125,6 +129,8 @@ class WorkspaceOperations:
             if progress['done'] != progress['total']:
                 raise InputError('部分管线没有返回计算结果，可重新运行。')
             status = 'partial' if progress['failed'] and progress['success'] else 'failed' if progress['failed'] else 'completed'
+            if action == 'fabrication' and operation.get('result', {}).get('failed'):
+                status = 'partial'
         except CalculationStopped:
             status = 'stopped' if stop.is_set() else 'interrupted'
             error_message = RESTARTED if status == 'interrupted' else ''
@@ -141,6 +147,44 @@ class WorkspaceOperations:
                     status, error_message = 'stopped', ''
                 self.finish(operation,status,error_message)
                 self.stop_requests.pop(key,None)
+
+    def execute_fabrication(self, operation, stop):
+        from app.services.fabrication_delivery import export_fabrication_details
+
+        jobs = [self.store.get(job_id) for job_id in operation['job_ids']]
+
+        def check_cancel():
+            if stop.is_set() or self.jobs.stopped.is_set():
+                raise CalculationStopped()
+
+        def progress(job, number, index, total):
+            with self.store.lock:
+                check_cancel()
+                operation['current_pipeline'] = job['name']
+                operation['phase'] = f'管段 {number} 出图' if number else '划分预制管段'
+                operation['phase_progress'] = {'step': 1, 'steps': 1, 'done': max(0, index - 1), 'total': total,
+                                               'offset': operation['progress']['done'], 'pipelines': 1}
+                self.save(operation)
+
+        def finished(job, success, reason):
+            with self.store.lock:
+                check_cancel()
+                operation['rows'].append({'job_id': job['id'], 'pipeline': job['name'],
+                                          'status': 'success' if success else 'failed', 'reason': reason})
+                operation['progress']['done'] += 1
+                operation['progress']['success' if success else 'failed'] += 1
+                self.save(operation)
+
+        package, failed = export_fabrication_details(self.jobs, jobs, operation_id=operation['id'],
+                                                    progress=progress, finished=finished, check_cancel=check_cancel)
+        with package:
+            check_cancel()
+            folder = self.store.root/'workspace-operations'/operation['id']
+            folder.mkdir(parents=True, exist_ok=True)
+            with (folder/'fabrication.zip').open('wb') as output:
+                copyfileobj(package, output)
+        operation.update(artifact_dir=str(folder), artifacts=['fabrication.zip'],
+                         versions={job['id']: job['revision'] for job in jobs}, result={'failed': failed})
 
     def execute_calculation(self,operation,stop):
         last_report = 0
@@ -186,6 +230,7 @@ class WorkspaceOperations:
             operation.pop('phase',None)
             operation.pop('phase_progress',None)
         previous = operation.pop('previous_states',{})
+        fabrication = operation['action'] == 'fabrication'
         processed = {row['job_id'] for row in operation['rows']}
         fields = ('status','error','task_id','bulk_operation_id','scope_busy')
         columns = ','.join(f"json_extract(payload,'$.{field}') AS {field}" for field in fields)
@@ -196,11 +241,12 @@ class WorkspaceOperations:
                 if row['bulk_operation_id'] in {None,operation['id']} and row['scope_busy']]
             for job in jobs:
                 job['scope_busy'] = False
-                if job['id'] not in processed and job['id'] in previous:
+                if (fabrication or job['id'] not in processed) and job['id'] in previous:
                     job.update(previous[job['id']])
                 elif job['status'] in BUSY:
                     job.update(status='interrupted',error='范围操作中断，可重新运行。')
-            invalidate_parents(self.store,(job for job in jobs if job['id'] in processed),database=database)
+            if not fabrication:
+                invalidate_parents(self.store,(job for job in jobs if job['id'] in processed),database=database)
             write_pipeline_states(database,jobs)
             self.save(operation,database)
 
@@ -217,7 +263,9 @@ class WorkspaceOperations:
         row=self.get(key)
         if name not in row['artifacts'] or not row.get('artifact_dir'):raise InputError('当前操作尚未生成此文件。')
         jobs=[self.store.get(key) for key in row['job_ids']]
-        if row.get('versions')!=result_versions(jobs):raise InputError('所选管线已变化，请重新生成图纸。')
+        versions = {job['id']: job['revision'] for job in jobs} if row['action'] == 'fabrication' else result_versions(jobs)
+        if row.get('versions') != versions:
+            raise InputError('所选管线已变化，请重新生成图纸。')
         if name == 'delivery.zip':
             from app.services.drawing_delivery import archive_path, delivery_jobs
             return archive_path(self.store.root, row['artifact_dir'], delivery_jobs(jobs), row['result'])

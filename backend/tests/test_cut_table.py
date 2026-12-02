@@ -14,7 +14,6 @@ from app.main import create_app
 from app.services import pdms_sync
 from app.services.cut_table import measured_pieces
 from tests.fixtures import bundle, geometry, idf, text
-from tests.test_native_bundle import native_files
 
 
 class CutTableTests(TestCase):
@@ -110,8 +109,8 @@ class CutTableTests(TestCase):
                     '<site>/SITE</site><zone>/ZONE</zone></pipe></model>', encoding='utf-8')
             else:
                 self.assertEqual(module, 'IsoDraft')
-                native_files(directory)
                 (directory / 'drawing.idf').write_bytes(idf(length=25000))
+                (directory / 'engine.log').write_text('(33:194) Starting to detail PIPE /TEST\n', encoding='utf-8')
 
         with (patch.object(pdms_sync, 'validate_connection', return_value=options.parent),
               patch.object(pdms_sync, 'validate_settings', return_value=(options.parent, options)),
@@ -122,7 +121,7 @@ class CutTableTests(TestCase):
         key = item['id']
         job = self.service.store.get(key)
         self.assertEqual(job['source_origin']['kind'], 'pdms')
-        self.assertEqual(job['mode'], 'paired')
+        self.assertEqual(job['mode'], 'restore')
         self.assert_stock_parts(key)
 
         job = self.service.store.get(key)

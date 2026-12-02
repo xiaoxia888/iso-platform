@@ -116,6 +116,36 @@ def svg_document(sheet, placements=(), *, draft=False):
             +''.join(leaders)+''.join(labels)+review_label+'</svg>')
 
 
+def draw_weld_labels(page, sheet, placements):
+    red = (.82, .17, .21)
+    shape = page.new_shape()
+    for placement in placements:
+        if placement.get('error'):
+            continue
+        (x, y), (end_x, end_y) = placement['leader']
+        shape.draw_line((x*PT, (sheet.plot.height_mm-y)*PT), (end_x*PT, (sheet.plot.height_mm-end_y)*PT))
+        shape.finish(color=red, width=.24*PT, closePath=False)
+    for placement in placements:
+        if placement.get('error'):
+            continue
+        cx, cy = placement['center']
+        left, bottom, right, top = placement['box']
+        rectangle = pymupdf.Rect(left*PT, (sheet.plot.height_mm-top)*PT, right*PT, (sheet.plot.height_mm-bottom)*PT)
+        if placement.get('shape')=='diamond':
+            points=[pymupdf.Point(x*PT,(sheet.plot.height_mm-y)*PT) for x,y in diamond((cx,cy),placement['box'])]
+            shape.draw_polyline(points)
+        elif placement.get('shape') == 'rectangle':
+            shape.draw_rect(rectangle)
+        else:
+            shape.draw_oval(rectangle)
+        shape.finish(color=red, fill=(1, 1, 1), width=.24*PT, closePath=True)
+        font_name, _ = label_metrics(placement['number'])
+        text_width = label_font(placement['number'].isascii()).text_length(placement['number'], fontsize=LABEL_SIZE_MM*PT)
+        shape.insert_text((cx*PT-text_width/2, (sheet.plot.height_mm-cy)*PT+LABEL_SIZE_MM*PT*.35),
+                          placement['number'], fontname=font_name, fontsize=LABEL_SIZE_MM*PT, color=red)
+    shape.commit()
+
+
 def render_drawings(sheets, welds, output: Path, snapshot):
     output.mkdir(parents=True, exist_ok=False)
     business_welds=welds
@@ -145,32 +175,7 @@ def render_drawings(sheets, welds, output: Path, snapshot):
             page.insert_text(((page.rect.width-width)/2, 5*PT), CUT_DRAWING_DRAFT,
                              fontname=font_name, fontsize=3*PT, color=red)
         page_audit['base_text_spans'] = len(page.get_texttrace()) if sheet.base_pdf or draft else 0
-        shape = page.new_shape()
-        for placement in placements:
-            if placement.get('error'):
-                continue
-            (x, y), (end_x, end_y) = placement['leader']
-            shape.draw_line((x*PT, (sheet.plot.height_mm-y)*PT), (end_x*PT, (sheet.plot.height_mm-end_y)*PT))
-            shape.finish(color=red, width=.24*PT, closePath=False)
-        for placement in placements:
-            if placement.get('error'):
-                continue
-            cx, cy = placement['center']
-            left, bottom, right, top = placement['box']
-            rectangle = pymupdf.Rect(left*PT, (sheet.plot.height_mm-top)*PT, right*PT, (sheet.plot.height_mm-bottom)*PT)
-            if placement.get('shape')=='diamond':
-                points=[pymupdf.Point(x*PT,(sheet.plot.height_mm-y)*PT) for x,y in diamond((cx,cy),placement['box'])]
-                shape.draw_polyline(points)
-            elif placement.get('shape') == 'rectangle':
-                shape.draw_rect(rectangle)
-            else:
-                shape.draw_oval(rectangle)
-            shape.finish(color=red, fill=(1, 1, 1), width=.24*PT, closePath=True)
-            font_name, _ = label_metrics(placement['number'])
-            text_width = label_font(placement['number'].isascii()).text_length(placement['number'], fontsize=LABEL_SIZE_MM*PT)
-            shape.insert_text((cx*PT-text_width/2, (sheet.plot.height_mm-cy)*PT+LABEL_SIZE_MM*PT*.35),
-                              placement['number'], fontname=font_name, fontsize=LABEL_SIZE_MM*PT, color=red)
-        shape.commit()
+        draw_weld_labels(page, sheet, placements)
         (output/f'page-{sheet.number}.svg').write_text(svg_document(sheet, placements, draft=draft), encoding='utf-8')
     document.set_metadata({'title': snapshot['pipeline'], 'subject': CUT_DRAWING_DRAFT if draft else '管道焊口标注图'})
     document.save(output/'drawing.pdf', deflate=True, garbage=4)

@@ -59,9 +59,10 @@ def material_name(part, name, nominal, description):
     return name
 
 
-def table_for_pipeline(model, job, inch_sizes, view):
-    cuts = (job.get('segmentation') or {}).get('cuts', ())
-    pieces = material_inventory(model, job['welds'], cuts=cuts)
+def table_for_pipeline(model, job, inch_sizes, view, *, pieces=None):
+    if pieces is None:
+        cuts = (job.get('segmentation') or {}).get('cuts', ())
+        pieces = material_inventory(model, job['welds'], cuts=cuts)
     resolver = ConnectionResolver(model)
     catalogue = get_skey_catalogue()
     records = {record.line: record for record in model.records if record.code == 115}

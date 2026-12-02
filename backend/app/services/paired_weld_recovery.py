@@ -14,12 +14,13 @@ from app.engines.pdms import restore_idf, validate_install, validate_settings
 from app.engines.pipe_cuts import pipe_cut_rows
 from app.services.locating import infer_hit_offset
 from app.services.paired_inputs import with_location_counts
+from app.services.pdms_templates import is_synced_idf, source_options_path, synchronized_options, synchronized_settings
 from app.services.plot_symbols import cross, native_weld_symbols
 from app.services.port_matching import compatible_symbol
 
 
 METHOD = 'verified-replay-HIT'
-LAYOUT_PROTOCOL = 3
+LAYOUT_PROTOCOL = 4
 logger = logging.getLogger(__name__)
 REASONS = {
     'layout': '重放图页与原图定位引用不一致，无法沿用重放坐标。',
@@ -30,7 +31,10 @@ REASONS = {
 
 
 def input_signature(job):
-    return sorted([item['name'], item['sha256']] for item in job['inputs'])
+    inputs = job['inputs']
+    if is_synced_idf(job):
+        inputs = inputs + [item for item in job.get('generated_inputs', []) if Path(item['name']).suffix in {'.plt', '.hit'}]
+    return sorted([item['name'], item['sha256']] for item in inputs)
 
 
 def weld_signature(row):
@@ -184,7 +188,7 @@ def apply_recovery(job, welds):
     recovery = job.get('weld_location_recovery')
     if not recovery:
         return
-    if job['mode'] != 'paired' or recovery['inputs'] != input_signature(job):
+    if (job['mode'] != 'paired' and not is_synced_idf(job)) or recovery['inputs'] != input_signature(job):
         job.pop('weld_location_recovery')
         return
     occupied = defaultdict(list)
@@ -225,10 +229,6 @@ def apply_recovery(job, welds):
             row.update(location=location, location_status='located', location_candidates=[location])
 
 
-def source_options_path(store, project_id, digest):
-    return store.root / 'pdms-source' / project_id / 'options' / (digest + '.met')
-
-
 def replay_settings(service, job, directory):
     settings = dict(service.settings.value)
     origin = job.get('source_origin') or {}
@@ -254,7 +254,8 @@ def replay_settings(service, job, directory):
 
 def recover_pipeline(service, job, on_start=None):
     """Finish the initial positioning pass when a compatible engine is available."""
-    if job['mode'] != 'paired' or not job.get('bundle_dir') or not any(not row.get('location') for row in job['welds']):
+    synchronized = is_synced_idf(job)
+    if (job['mode'] != 'paired' and not synchronized) or not job.get('bundle_dir'):
         return False
     signature = input_signature(job)
     saved = job.get('weld_location_recovery') or {}
@@ -263,14 +264,17 @@ def recover_pipeline(service, job, on_start=None):
         retry_reasons = {REASONS['layout'], REASONS['geometry'], REASONS['conflict']}
         evidence = {key: entry for key, entry in evidence.items() if entry.get('reason') not in retry_reasons}
 
-    cuts = {row['weld_id'] for row in pipe_cut_rows(job['welds'])}
+    cut_rows = pipe_cut_rows(job['welds'])
+    cuts = {row['weld_id'] for row in cut_rows}
     original_welds = [row for row in job['welds'] if row['source'] != 'imported' and row['weld_id'] not in cuts]
     targets = [row for row in original_welds if not row.get('location')
+               and (not synchronized or row.get('number'))
                and evidence.get(row['weld_id'], {}).get('source') != weld_signature(row)]
     if not targets:
         return False
     try:
-        validate_install(service.settings.value.get('install', ''))
+        settings = synchronized_settings(service.settings.value, job) if synchronized else service.settings.value
+        validate_install(settings.get('install', ''))
         password = service.settings.password()
     except (InputError, OSError):
         return False
@@ -288,24 +292,29 @@ def recover_pipeline(service, job, on_start=None):
             Path(root).mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='pdms_weld_recovery_', dir=root) as temporary:
             directory = Path(temporary)
+            arguments = {}
             try:
-                settings = replay_settings(service, job, directory)
+                if synchronized:
+                    arguments.update(source_options=synchronized_options(service.store, job), locator_probe=True)
+                else:
+                    settings = replay_settings(service, job, directory)
             except InputError as failure:
                 error = str(failure)
             else:
                 def probe(name, context, requested):
-                    sheets, audit = restore_idf(source, job['name'], settings, password, directory / name, welds=context)
+                    welds = [*context, *cut_rows] if synchronized else context
+                    sheets, audit = restore_idf(source, job['name'], settings, password, directory / name, welds=welds, **arguments)
                     return verified_replay(model, pages, sheets, audit.get('weld_references', {}), job['welds'], requested,
                                            locator_owners=audit.get('weld_locator_owners'))
 
                 try:
-                    locations, reasons = probe('with_context', original_welds, targets)
+                    locations, reasons = probe('with_context', targets if synchronized else original_welds, targets)
                 except InputError as failure:
                     error = str(failure)
                 # Some writers alter the page when many extra references are
                 # requested. Retry unresolved pages with fewer markers only.
                 retry = [row for row in targets if error or reasons.get(row['weld_id']) == 'layout']
-                if retry and len(targets) < len(original_welds):
+                if not synchronized and retry and len(targets) < len(original_welds):
                     try:
                         more, remaining = probe('only_missing', targets, retry)
                         locations.update(more)

@@ -45,6 +45,8 @@ class Component:
     attributes: dict[str, str] = field(default_factory=dict)
     idf_flags: str = ''
     run_return_line: int | None = None
+    record_lines: tuple[int, ...] = ()
+    tapping_point: bool = False
 
 
 @dataclass

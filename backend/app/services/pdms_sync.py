@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 from app.engines.source import model_macro, pipeline_inventory
-from app.engines.native_bundle import collect_bundle, export_batch_macro, export_log_sections, export_macro
+from app.engines.native_bundle import collect_transfer, export_batch_macro, export_log_sections, export_macro
 from app.engines.batch import append_engine_messages, run_batch
 from app.engines.diagnostics import pdms_error, read_engine_log
 from app.engines.iso_options import isolated_options, project_option_files, read_option_file
@@ -16,8 +16,7 @@ from app.parsers.text import decode_text
 from app.services.drawing_tree import DrawingTree
 from app.services.storage import timestamp
 from app.services.pdms_sync_state import PdmsSyncState
-from app.services.pdms_templates import template_content, template_record
-from app.services.paired_weld_recovery import source_options_path
+from app.services.pdms_templates import source_options_path, template_content, template_record
 
 EXPORT_BATCH_SIZE = 8
 
@@ -103,6 +102,7 @@ def selected_options(service, project, values):
 
 
 def export_group(service, project, values, install, base, options, group):
+    # DETAIL validates the whole pipe through plotting before its IDF is imported.
     targets = []
     for index, row in enumerate(group):
         directory = base/f'pipe-{index}' if len(group) > 1 else base
@@ -138,7 +138,7 @@ def export_group(service, project, values, install, base, options, group):
                 macro.write_text(export_macro(row['name'], options, directory, reference=row['ref']),
                                  encoding='gb18030')
                 run(service, project, values, install, 'IsoDraft', macro, directory)
-            drawing = collect_bundle(directory, row['name'])
+            drawing = collect_transfer(directory, row['name'])
         except InputError as error:
             yield row, directory, None, error
         else:
@@ -194,12 +194,11 @@ def pull(service, tasks, project, refs):
                 zone = node(tree, 'zone', row['zone'], site_id=site['id'])
                 origin = {'kind': 'pdms', 'project': values['project'], 'mdb': values['mdb'],
                           **{key: value for key, value in row.items() if key != 'branches'},
-                          'user': values['user'], 'format': 'idf+plt+hit', 'exported_at': timestamp(),
+                          'user': values['user'], 'format': 'idf', 'exported_at': timestamp(), 'engine_install': str(install),
                           'options_file': options_file, 'options_sha256': options_hash, 'bundle': bundle}
                 with service.store.lock:
                     replaces = state.replaced_jobs(row['ref'], zone['id'])
-                    task = tasks.create_native(files, origin, project['id'], zone['id'], replaces=replaces,
-                                               on_locating=lambda *_: state.update(row, phase='locating'))
+                    task = tasks.create_native(files, origin, project['id'], zone['id'], replaces=replaces)
                 item, = task['pipelines']
                 imported.append(dict(item, task_id=task['id'], project_id=project['id']))
                 state.update(row, status='synced', phase='', error='', finished_at=timestamp())
@@ -211,4 +210,4 @@ def pull(service, tasks, project, refs):
             if current['status'] == 'syncing':
                 state.update(current, status='failed', phase='', error='同步异常中断，请重新同步。', finished_at=timestamp())
         raise
-    return {'items': imported, 'failed': failed, 'source_format': 'idf+plt+hit', 'sync':state.listing(rows)}
+    return {'items': imported, 'failed': failed, 'source_format': 'idf', 'sync':state.listing(rows)}

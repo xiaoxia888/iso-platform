@@ -49,7 +49,7 @@ export type Rules = {
 }
 export type Job = {
   id: string; name: string; mode: 'paired' | 'restore'; status: string; revision: number
-  source_origin?: {kind:'pdms';format?:string;project:string;mdb:string;options_file?:string;bundle?:{pages:number;files:{name:string;size:number;sha256:string}[]}}
+  source_origin?: {kind:'pdms';format?:string;project:string;mdb:string;options_file?:string;bundle?:{pages?:number;files:{name:string;size:number;sha256:string}[]}}
   pipe_cuts?:{count:number;native:boolean;pending:boolean;verified_table?:boolean;located?:number;unlocated?:number}
   segmentation?:{status:string;material_version?:number;checked_at?:string;issue_count:number}
   task_id?: string; source_path?: string
@@ -108,7 +108,7 @@ export type PipelineHealth = {state:'ok'|'review'|'error'|'pending';label:string
 export type TreeHealth = {pipelines:Record<string,PipelineHealth>;sites:Record<string,{total:number;issues:number}>;zones:Record<string,{total:number;issues:number}>;since:string;import_report:ImportSummary|null}
 export type ScopePipeline = TreePipeline & {hierarchy?:{site_name:string;zone_name:string};health:PipelineHealth;error:string;segmentation?:{status:string;material_version?:number;issue_count?:number}}
 export type ScopePage = PageData<ScopePipeline> & {job_ids:string[];summary:{total:number;ok:number;review:number;error:number;pending:number}}
-export type ScopeOperation = {id:string;project_id:string;scope:TreeScope;action:'parse'|'draw'|'classify'|'segment'|'number'|'weld-number'|'material-number'|'locate-welds';object_type:string;status:string;can_stop?:boolean;updated_at:string;current_pipeline:string;phase?:string;phase_progress?:{step:number;steps:number;done:number;total:number;offset?:number;pipelines?:number};material_version?:number;error:string;progress:{done:number;total:number;success:number;failed:number};location_summary?:{found:number;remaining:number;skipped:number};artifacts:string[]}
+export type ScopeOperation = {id:string;project_id:string;scope:TreeScope;action:'parse'|'draw'|'fabrication'|'classify'|'segment'|'number'|'weld-number'|'material-number'|'locate-welds';object_type:string;status:string;can_stop?:boolean;updated_at:string;current_pipeline:string;phase?:string;phase_progress?:{step:number;steps:number;done:number;total:number;offset?:number;pipelines?:number};material_version?:number;error:string;progress:{done:number;total:number;success:number;failed:number};location_summary?:{found:number;remaining:number;skipped:number};artifacts:string[]}
 export function scopeOperationActive(status?:string) {
   return status==='queued'||status==='running'||status==='stopping'
 }
@@ -127,7 +127,7 @@ export type InstalledPdmsProject = {code:string;name:string}
 export type PdmsSync = {status:'pending'|'syncing'|'synced'|'failed'|'incomplete';phase?:'queued'|'exporting'|'importing'|'locating'|'';batch_id?:string|null;error?:string;attempted_at?:string;finished_at?:string;last_synced_at?:string;available?:boolean;pages?:number;log_available?:boolean}
 export type PdmsDiscipline = 'piping' | 'cable_tray' | 'hvac' | 'electrical' | 'mixed' | 'unknown'
 export type PdmsPipeline = { name:string;ref:string;site:string;zone:string;site_ref?:string;zone_ref?:string;zone_discipline?:PdmsDiscipline;discipline?:PdmsDiscipline;sync?:PdmsSync }
-export type PdmsPull = {items:PipelineSummary[];failed:(PdmsPipeline & {error:string})[];source_format:'idf+plt+hit';sync:Record<string,PdmsSync>}
+export type PdmsPull = {items:PipelineSummary[];failed:(PdmsPipeline & {error:string})[];source_format:'idf';sync:Record<string,PdmsSync>}
 export type MaterialDraft = { name: string; group: 'CS' | 'SS' | null; aliases: string[]; patterns: string[]; codes: string[]; description: string; enabled: boolean; revision?: number }
 export type Material = MaterialDraft & { id: string; revision: number }
 export type MaterialMatch = { status: string; name: string; group: 'CS' | 'SS' | null; source: string; matches: string[] }

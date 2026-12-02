@@ -13,6 +13,26 @@ from tests import test_workspace_scope
 
 
 class ReplayEvidenceTests(TestCase):
+    def test_synchronized_idf_keeps_recovery_for_the_verified_engine_pages(self):
+        source = {'name': 'line.idf', 'sha256': 'idf'}
+        generated = {'name': 'drawing.hit', 'sha256': 'hit'}
+        location = {'page': 1, 'x_mm': 30, 'y_mm': 40, 'method': METHOD}
+        row = {'weld_id': 'W', 'source': 'explicit', 'kind': 'bw', 'xyz_mm': [0, 0, 0],
+               'component_ids': ['marker'], 'location': None}
+        job = {'mode': 'restore', 'source_origin': {'kind': 'pdms', 'format': 'idf'},
+               'inputs': [source], 'generated_inputs': [generated], 'weld_location_recovery': {
+                   'inputs': [['drawing.hit', 'hit'], ['line.idf', 'idf']],
+                   'welds': {'W': {'source': ['bw', 'explicit', [0, 0, 0], ['marker']], 'location': location}},
+               }}
+        apply_recovery(job, [row])
+        self.assertEqual(row['location'], location)
+
+        generated['sha256'] = 'changed'
+        row['location'] = None
+        apply_recovery(job, [row])
+        self.assertIsNone(row['location'])
+        self.assertNotIn('weld_location_recovery', job)
+
     def test_verified_explicit_weld_position_survives_adding_its_owners(self):
         original = {'page': 2, 'x_mm': 30, 'y_mm': 40, 'method': METHOD}
         job = {'mode': 'paired', 'inputs': [], 'weld_location_recovery': {

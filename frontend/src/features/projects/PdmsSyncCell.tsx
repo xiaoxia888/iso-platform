@@ -5,7 +5,7 @@ import { api } from '@/lib/api'
 import type { PdmsSync } from '@/lib/types'
 
 export const syncLabels = {pending:'未同步',syncing:'同步中',synced:'已同步',failed:'同步失败',incomplete:'需重新同步'} as const
-const phases = {queued:'等待处理',exporting:'整线出图',importing:'解析并保存管线',locating:'校核焊口位置','':''}
+const phases = {queued:'等待处理',exporting:'提取整线 IDF',importing:'解析并保存管线',locating:'校核焊口位置','':''}
 
 export function PdmsSyncCell({sync,projectId,pipeRef}:{sync?:PdmsSync;projectId:string;pipeRef:string}) {
   const status=sync?.status||'pending'

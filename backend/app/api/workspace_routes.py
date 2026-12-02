@@ -7,6 +7,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request, Query,File,Form,UploadFile
 from fastapi.responses import Response, FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from app.domain.models import InputError
 from app.api.cut_table_routes import cut_table_download
@@ -18,6 +19,7 @@ from app.services.workspace_scope import Scope, selected_ids, scope_page, projec
 from app.services.error_workbook import material_rows, workbook_bytes, COLUMNS
 from app.services.components.tables import write_table
 from app.services.task_exports import export_task
+from app.services.fabrication_delivery import export_fabrication_details
 
 router=APIRouter(prefix='/api/workspace')
 
@@ -32,14 +34,14 @@ class Selection(BaseModel):
 
 class Action(BaseModel):
     scope: Scope
-    action: Literal['parse','draw','classify','segment','number','weld-number','material-number']
+    action: Literal['parse','draw','fabrication','classify','segment','number','weld-number','material-number']
     object_type: str=''
     enabled: bool=True
 
 
 class Export(BaseModel):
     scope: Scope
-    kind: Literal['welds','welds-xlsx','materials','materials-xlsx','cuts','cuts-xlsx','valve','flange','support','material-errors','drawings']
+    kind: Literal['welds','welds-xlsx','materials','materials-xlsx','cuts','cuts-xlsx','valve','flange','support','material-errors','drawings','fabrication-details']
     operation_id: str|None=None
 
 
@@ -113,7 +115,8 @@ def stop_operation(key:str,request:Request):
 
 @router.get('/operations/{key}/files/{name}')
 def operation_file(key:str,name:str,request:Request):
-    return FileResponse(request.app.state.workspace.artifact(key,name),filename=name)
+    return FileResponse(request.app.state.workspace.artifact(key,name),
+                        filename='预制管段图.zip' if name == 'fabrication.zip' else name)
 
 
 @router.get('/operations/{key}/pipelines')
@@ -150,6 +153,16 @@ def errors(payload:Selection,request:Request):
 @router.post('/export')
 def export(payload:Export,request:Request):
     service=request.app.state.jobs
+    if payload.kind=='fabrication-details':
+        with service.store.lock:
+            jobs=selected_jobs(service,payload.scope)
+        if not jobs:
+            raise InputError('当前范围没有管线。')
+        stream,failed=export_fabrication_details(service,jobs)
+        headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote('预制管段图.zip'),
+                 'X-Fabrication-Failed':str(failed)}
+        return StreamingResponse(iter(lambda:stream.read(1024*1024),b''),media_type='application/zip',
+                                 headers=headers,background=BackgroundTask(stream.close))
     with service.store.lock:
         if payload.kind=='material-errors' and payload.operation_id:
             operation=request.app.state.workspace.get(payload.operation_id)

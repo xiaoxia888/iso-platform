@@ -37,11 +37,11 @@ def caption_points(words):
             if max(x, xx, xxx)-min(x, xx, xxx) <= 1.8 and 1.8 < y-yy < 6.5 and 1.8 < yy-yyy < 6.5}
 
 
-def coordinate_caption(sheet, tail):
+def coordinate_caption(sheet, tail, *, depth=13.):
     x, y = tail
     candidates = set()
     for left, right in ((x+.25, x+32.), (x-32., x-.25)):
-        low, high = y-13., y+5.5
+        low, high = y-depth, y+5.5
         source = [[(a-left+3., b-low+3.) for a, b in (start, stop)]
                   for start, stop in sheet.plot.segments
                   if all(left <= px <= right and low <= py <= high for px, py in (start, stop))]

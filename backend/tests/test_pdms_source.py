@@ -11,6 +11,11 @@ from app.services import pdms_sync
 from tests.fixtures import bundle, idf
 
 
+def native_transfer(directory):
+    (directory/'drawing.idf').write_bytes(idf())
+    (directory/'engine.log').write_text('The following drawings /TEST\nPlotted\n', encoding='utf-8')
+
+
 class NativeSourceTests(TestCase):
     def setUp(self):
         temporary = TemporaryDirectory(); self.addCleanup(temporary.cleanup)
@@ -47,7 +52,7 @@ class NativeSourceTests(TestCase):
         with patch.object(pdms_sync,'validate_connection',return_value=Path('C:/PDMS')), patch.object(pdms_sync,'run',side_effect=native):
             response = self.client.post(f'/api/projects/{self.project["id"]}/pdms/read')
         self.assertEqual(response.status_code,200,response.text)
-        self.assertEqual(response.json()['source_format'],'idf+plt+hit')
+        self.assertEqual(response.json()['source_format'],'idf')
         self.assertEqual(response.json()['inventory_scope'], 'site-zone-pipe')
         row=response.json()['items'][0]
         self.assertEqual({k:v for k,v in row.items() if k!='sync'},
@@ -115,20 +120,19 @@ class NativeSourceTests(TestCase):
         inventory = [dict(name='/TEST',ref='=1/2',site='/S',zone='/Z'),dict(name='/BROKEN',ref='=1/3',site='/S',zone='/Z')]
         def native(*args):
             macro, directory = args[-2:]
-            from tests.test_native_bundle import native_files
             script = macro.read_text(encoding='gb18030')
             self.assertEqual((directory/'options.met').read_bytes(), b'OPTIONS DEFAULT\nSIZE A2\n')
             self.assertIn(f'$M "{(directory/"options.met").as_posix()}"', script)
             if 'DETAIL PIPE =1/3\n' in script:
                 self.assertIn('DETAIL PIPE =1/2\n', script)
                 self.assertIn('HANDLE ANY', script)
-                native_files(directory/'pipe-0')
+                native_transfer(directory/'pipe-0')
                 (directory/'engine.log').write_text('PDMS_ISO_DETAIL_0\nThe following drawings /TEST\nPlotted\n'
                     'PDMS_ISO_DETAIL_1\n(33:195) BRANCH /BROKEN/B1 is not in the network\nPDMS_ISO_DETAIL_END\n', encoding='utf-8')
                 (directory/'pipe-1'/'isodraft-messages.txt').write_text(
                     '(98:765) ERROR - Missing native catalogue property for /BROKEN/FIT1\n', encoding='utf-8')
             else:
-                native_files(directory)
+                native_transfer(directory)
         with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)), patch.object(pdms_sync,'inspect',return_value=inventory), patch.object(pdms_sync,'run',side_effect=native) as engine:
             first = pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,['=1/2'])
             second = pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,['=1/2','=1/3'])
@@ -141,9 +145,10 @@ class NativeSourceTests(TestCase):
         self.assertEqual(len(self.service.store.entities('drawing-zone')),1)
         self.assertEqual(self.service.store.list()[0]['hierarchy']['zone_name'],'Z')
         saved=self.service.store.list()[0]
-        self.assertEqual(saved['mode'],'paired')
+        self.assertEqual(saved['mode'],'restore')
         self.assertEqual(saved['drawing_template'],'source')
-        self.assertEqual(second['source_format'],'idf+plt+hit')
+        self.assertEqual(saved['pages'], [])
+        self.assertEqual(second['source_format'],'idf')
         self.assertEqual(second['sync']['=1/2']['status'],'synced')
         self.assertEqual(second['sync']['=1/3']['status'],'failed')
         self.assertIn('/BROKEN/B1',second['failed'][0]['error'])
@@ -160,14 +165,32 @@ class NativeSourceTests(TestCase):
         self.assertNotIn('/BROKEN',log.text)
         self.assertEqual(self.client.get(f'/api/projects/default/pdms/log',params={'ref':'=1/2'}).status_code,400)
 
-        self.assertEqual(saved['source_origin']['format'],'idf+plt+hit')
+        self.assertEqual(saved['source_origin']['format'],'idf')
         self.assertEqual(saved['source_origin']['options_file'], str(self.options))
         before={p.name:p.read_bytes() for p in (self.service.store.directory(saved['id'])/'uploads').iterdir()}
+        self.assertEqual(before, {'drawing.idf': idf()})
         task=self.client.app.state.tasks.get(saved['task_id'])
         tasks=self.client.app.state.tasks
-        with patch('app.services.jobs.restore_idf',side_effect=AssertionError('Native drawing must not be reconstructed')) as engine:
+        original_options = self.options.read_bytes()
+        self.options.write_bytes(b'OPTIONS DEFAULT\nSIZE A3\n')
+
+        def restore(data, pipeline, settings, password, directory, **options):
+            from tests.test_native_bundle import native_files
+
+            self.assertEqual(data, idf())
+            self.assertEqual((pipeline, settings['project'], settings['mdb']), ('TEST', 'SAM', '/SAMPLE'))
+            self.assertEqual(settings['install'], str(Path('C:/PDMS')))
+            self.assertEqual(options['source_options'], original_options)
+            self.assertEqual(options['template_id'], 'source')
+            directory.mkdir(parents=True)
+            native_files(directory)
+            return [], {}
+
+        with (patch('app.services.jobs.validate_connection'),
+              patch.object(self.service.settings, 'password', return_value='configured'),
+              patch('app.services.jobs.restore_idf',side_effect=restore) as engine):
             tasks.submit(task['id'],'draw',task['revision']);tasks.execute(task['id'],'draw')
-            engine.assert_not_called()
+            engine.assert_called_once()
         current=self.service.store.get(saved['id'])
         self.assertIsNotNone(current['result'],current.get('error'))
         self.assertEqual(before,{p.name:p.read_bytes() for p in (self.service.store.directory(saved['id'])/'uploads').iterdir()})
@@ -265,16 +288,70 @@ class NativeSourceTests(TestCase):
         def incomplete(*args):
             self.assertIn('DETAIL PIPE =1/2', args[-2].read_text(encoding='gb18030'))
             (args[-1]/'drawing.idf').write_bytes(idf())
-            (args[-1]/'engine.log').write_text('/TEST\nPlotted\n',encoding='utf-8')
+            (args[-1]/'engine.log').write_text('(33:194) Starting to detail PIPE /TEST\n',encoding='utf-8')
         with patch.object(pdms_sync,'validate_settings',return_value=(Path('C:/PDMS'),self.options)),patch.object(pdms_sync,'inspect',return_value=inventory),patch.object(pdms_sync,'run',side_effect=incomplete):
             result=pdms_sync.pull(self.service,self.client.app.state.tasks,self.project,['=1/2'])
         self.assertEqual(result['items'],[])
         self.assertEqual(len(result['failed']),1)
+        self.assertIn('未完成整线出图校验', result['failed'][0]['error'])
         self.assertEqual(self.service.store.get(key),before)
         state=result['sync']['=1/2']
         self.assertEqual(state['status'],'failed')
         self.assertTrue(state['available'])
         self.assertEqual(state['last_synced_at'],before['source_origin']['exported_at'])
+
+    def test_sync_rejects_native_geometry_failure_even_with_output_and_continues_batch(self):
+        from tests.test_native_bundle import native_files
+
+        bad = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z')
+        good = dict(bad, name='/OK', ref='=1/3')
+        diagnostics = ('********** DATA FAULT, DOUBLEBACK PIPE **********\n'
+                       'ERROR detected in pipe /TEST\n'
+                       '(35:1019) Fittings overlap which cannot be cut back\n')
+
+        def native(*args):
+            macro, directory = args[-2:]
+            script = macro.read_text(encoding='gb18030')
+            if 'PDMS_ISO_DETAIL_0' not in script:
+                native_files(directory)
+                return
+            for index, row in enumerate((bad, good)):
+                folder = directory/f'pipe-{index}'
+                native_files(folder)
+                (folder/'drawing.idf').write_bytes(idf().replace(b'TEST', row['name'][1:].encode('ascii')))
+            (directory/'engine.log').write_text(
+                'PDMS_ISO_DETAIL_0\nThe following drawings /TEST\nPlotted\n'
+                'PDMS_ISO_DETAIL_1\nThe following drawings /OK\nPlotted\nPDMS_ISO_DETAIL_END\n', encoding='utf-8')
+            if 'DETAIL PIPE =1/2' in script:
+                (directory/'pipe-0'/'isodraft-messages.txt').write_text(diagnostics, encoding='utf-8')
+
+        endpoint = f'/api/projects/{self.project["id"]}/pdms'
+        with (patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'inspect', return_value=[bad, good]),
+              patch.object(pdms_sync, 'run', side_effect=native)):
+            initial = self.client.post(endpoint+'/pull', json={'refs': [bad['ref']]})
+            self.assertEqual(initial.status_code, 200, initial.text)
+            before = self.service.store.get(initial.json()['items'][0]['id'])
+            response = self.client.post(endpoint+'/pull', json={'refs': [bad['ref'], good['ref']]})
+
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual([item['name'] for item in result['items']], ['OK'])
+        failed, = result['failed']
+        self.assertEqual(failed['ref'], bad['ref'])
+        self.assertIn('管件重叠且无法退让（35:1019）', failed['error'])
+        self.assertIn('管段折返（DOUBLEBACK PIPE）', failed['error'])
+        self.assertEqual(self.service.store.get(before['id']), before)
+        self.assertEqual(result['sync'][bad['ref']]['status'], 'failed')
+        self.assertTrue(result['sync'][bad['ref']]['available'])
+        accepted = self.service.store.get(result['items'][0]['id'])
+        self.assertEqual([item['name'] for item in accepted['inputs']], ['drawing.idf'])
+        self.assertEqual(accepted['pages'], [])
+        log = self.client.get(endpoint+'/log', params={'ref': bad['ref']})
+        self.assertEqual(log.status_code, 200, log.text)
+        for line in diagnostics.splitlines():
+            self.assertIn(line, log.text)
+        self.assertNotIn('drawings /OK', log.text)
 
     def test_disconnected_native_pipe_reports_engine_error_and_retains_whole_copy(self):
         from tests.test_native_bundle import native_files
