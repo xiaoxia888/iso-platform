@@ -163,6 +163,33 @@ class WorkflowTests(unittest.TestCase):
         changed = self.service.number_welds_batch([job['id']])[0]
         self.assertEqual(changed['welds'][0]['number'], 'B1S')
 
+    def test_native_drawing_with_unicode_user_temp_and_workspace(self):
+        user_temp = self.root / '中文用户名' / 'Temp'
+        shared_data = self.root / 'ProgramData'
+        user_temp.mkdir(parents=True)
+        shared_data.mkdir()
+        service = Jobs(self.root / '出图工作区', start_worker=False)
+        self.addCleanup(service.close)
+        job = numbered_job(service, 'restore', [('TEST.idf', idf())])
+
+        def engine(data, pipeline, settings, password, directory, *, welds, template_id):
+            self.assertTrue(directory.is_relative_to(shared_data), directory)
+            directory.mkdir(parents=True)
+            prepare_transfer(data, Path('C:/PDMS'), directory)
+            for name, content in bundle():
+                if not name.endswith('.idf'):
+                    (directory / name).write_bytes(content)
+            return [], {}
+
+        with (patch.dict('os.environ', {'PDMS_ISO_ENGINE_ROOT': '', 'PROGRAMDATA': str(shared_data)}),
+              patch('tempfile.tempdir', str(user_temp)),
+              patch('app.services.jobs.restore_idf', side_effect=engine),
+              patch.object(service.settings, 'password', return_value='test-secret')):
+            service.execute(job['id'], 'restore')
+        saved = service.store.get(job['id'])
+        self.assertEqual(saved['status'], 'ready', saved['error'])
+        self.assertTrue(Path(saved['bundle_dir']).is_relative_to(service.store.root))
+
 
 class APITests(unittest.TestCase):
     def test_native_multipage_pdf_registers_and_previews_only_the_requested_sheet(self):

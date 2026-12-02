@@ -2,7 +2,6 @@
 from collections import Counter, defaultdict
 from hashlib import sha256
 import math
-import os
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +11,7 @@ from app.domain.models import InputError
 from app.engines.iso_options import isolated_options, read_option_file
 from app.engines.pdms import restore_idf, validate_install, validate_settings
 from app.engines.pipe_cuts import pipe_cut_rows
+from app.engines.workspace import engine_workspace_root
 from app.services.locating import infer_hit_offset
 from app.services.paired_inputs import with_location_counts
 from app.services.pdms_templates import is_synced_idf, source_options_path, synchronized_options, synchronized_settings
@@ -287,10 +287,7 @@ def recover_pipeline(service, job, on_start=None):
     try:
         model, pages = service.load(job)
         source = (service.store.directory(job['id']) / 'source.idf').read_bytes()
-        root = os.getenv('PDMS_ISO_ENGINE_ROOT')
-        if root:
-            Path(root).mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix='pdms_weld_recovery_', dir=root) as temporary:
+        with TemporaryDirectory(prefix='pdms_weld_recovery_', dir=engine_workspace_root()) as temporary:
             directory = Path(temporary)
             arguments = {}
             try:

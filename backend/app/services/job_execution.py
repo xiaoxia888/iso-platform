@@ -3,10 +3,8 @@ from copy import deepcopy
 from dataclasses import replace
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
-import tempfile
 import uuid
 
 from app.domain.models import InputError
@@ -17,6 +15,7 @@ from app.services.storage import timestamp
 from app.services.weld_checks import branch_location_conflicts
 from app.engines.pipe_cuts import CUT_PROTOCOL, embed_pipe_cuts, native_cuts_match, pipe_cut_rows
 from app.engines.idf_format import normalize_working_geometry
+from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
 from app.services.pdms_templates import is_synced_idf, synchronized_options, synchronized_settings
@@ -37,8 +36,7 @@ def record_event(job, message):
 
 def restore_job(service, job, engine):
     directory = service.store.directory(job['id'])
-    engine_root = Path(os.environ.get('PDMS_ISO_ENGINE_ROOT', str(Path(tempfile.gettempdir())/'pdms_iso_platform')))
-    engine_directory = engine_root/job['id']/uuid.uuid4().hex
+    engine_directory = engine_workspace_root()/job['id']/uuid.uuid4().hex
     job = service.store.mutate(job['id'], lambda row: row.update(engine_run_dir=str(engine_directory), engine_attempted=True))
     service.rebuild(job)
     settings = service.settings.value

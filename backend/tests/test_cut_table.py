@@ -110,13 +110,14 @@ class CutTableTests(TestCase):
             else:
                 self.assertEqual(module, 'IsoDraft')
                 (directory / 'drawing.idf').write_bytes(idf(length=25000))
-                (directory / 'engine.log').write_text('(33:194) Starting to detail PIPE /TEST\n', encoding='utf-8')
+                (directory / 'engine.log').write_text('(33:194) Starting to detail PIPE /TEST\nPlotted\n', encoding='utf-8')
 
         with (patch.object(pdms_sync, 'validate_connection', return_value=options.parent),
               patch.object(pdms_sync, 'validate_settings', return_value=(options.parent, options)),
               patch.object(pdms_sync, 'run', side_effect=native)):
             response = self.client.post(f'/api/projects/{project["id"]}/pdms/pull', json={'refs': ['=1/2']})
         self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['failed'], [], response.text)
         item, = response.json()['items']
         key = item['id']
         job = self.service.store.get(key)

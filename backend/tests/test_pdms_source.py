@@ -61,6 +61,37 @@ class NativeSourceTests(TestCase):
         self.assertEqual(row['sync']['status'],'pending')
         self.assertTrue(all(not directory.exists() for directory in directories))
 
+    def test_model_read_and_export_use_compatible_paths_with_unicode_user_temp(self):
+        root = self.options.parent
+        user_temp = root / '中文用户名' / 'Temp'
+        shared_data = root / 'ProgramData'
+        user_temp.mkdir(parents=True)
+        shared_data.mkdir()
+        runs = []
+
+        def native(service, project, values, install, module, macro, directory):
+            self.assertTrue(directory.is_relative_to(shared_data), directory)
+            self.assertTrue(str(directory).isascii())
+            runs.append(module)
+            if module == 'Design':
+                destination = directory / 'model.xml'
+                self.assertIn(destination.as_posix(), macro.read_text(encoding='utf-8'))
+                destination.write_text(
+                    '<model><pipe><name>/TEST</name><ref>=1/2</ref><site>/S</site>'
+                    '<zone>/Z</zone></pipe></model>', encoding='utf-8')
+            else:
+                native_transfer(directory)
+
+        with (patch.dict(os.environ, {'PDMS_ISO_ENGINE_ROOT': '', 'PROGRAMDATA': str(shared_data)}),
+              patch('tempfile.tempdir', str(user_temp)),
+              patch.object(pdms_sync, 'validate_connection', return_value=Path('C:/PDMS')),
+              patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'run', side_effect=native)):
+            result = pdms_sync.pull(self.service, self.client.app.state.tasks, self.project, ['=1/2'])
+        self.assertEqual(runs, ['Design', 'IsoDraft'])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(len(result['items']), 1)
+
     def test_native_inventory_retains_all_disciplines_and_pulls_by_reference(self):
         records = (
             ('/P-01', '=1/1', '/ZONE', '<spec-purpose>TRAY</spec-purpose>'),

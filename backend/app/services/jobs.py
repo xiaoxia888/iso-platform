@@ -3,12 +3,10 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import logging
-import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
 import shutil
-import tempfile
 from threading import Event, Thread
 import uuid
 
@@ -27,6 +25,7 @@ from app.engines.catalogue import export_catalogue
 from app.engines.pdms import restore_idf, validate_connection
 from app.engines.pipe_cuts import native_cuts_match, pipe_cut_rows
 from app.engines.weld_locators import needs_locator_update
+from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
 from app.rendering.export import render_drawings
 from app.services.bundles import pair_sheets
@@ -758,9 +757,10 @@ class Jobs:
         return self.catalogue_status()
 
     def execute_catalogue(self, key):
-        directory=Path(os.environ.get('PDMS_ISO_ENGINE_ROOT',str(Path(tempfile.gettempdir())/'pdms_iso_platform')))/'catalogues'/key
-        self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'running','error':'','directory':str(directory)})
+        directory = None
         try:
+            directory = engine_workspace_root()/'catalogues'/key
+            self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'running','error':'','directory':str(directory)})
             records,source=export_catalogue(self.settings.value,self.settings.password(),directory)
             report=self.materials.merge_native(records,source)
             archived=self.store.root/'catalogues'/key
@@ -771,7 +771,7 @@ class Jobs:
         except Exception as error:
             secret=self.settings.password()
             message=str(error) if isinstance(error,(InputError,ValueError)) else '材质同步失败：'+type(error).__name__
-            self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'failed','error':message.replace(secret,'[REDACTED]') if secret else message,'directory':str(directory)})
+            self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'failed','error':message.replace(secret,'[REDACTED]') if secret else message,'directory':str(directory or '')})
 
     def preview(self, job_id, page_number):
         from app.services.drawing_previews import source_svg

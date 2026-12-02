@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from app.domain.models import InputError
 from app.engines.batch import batch_environment
+from app.engines.workspace import engine_workspace_root
 
 
 PROJECT_ROOT_VARIABLE = re.compile(r'([A-Z0-9]{3})000')
@@ -20,7 +21,7 @@ def project_environment(install, variable=None):
     values = {key.upper(): value for key, value in os.environ.items() if matches(key.upper())}
     if not (install/'evars.bat').is_file():
         return values
-    with TemporaryDirectory(prefix='pdms_environment_') as temp:
+    with TemporaryDirectory(prefix='pdms_environment_', dir=engine_workspace_root()) as temp:
         directory = Path(temp)
         script = directory/'environment.cmd'
         query = f'if defined {variable} set {variable}' if variable else 'set'

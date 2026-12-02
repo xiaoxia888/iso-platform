@@ -10,6 +10,7 @@ from app.engines.batch import append_engine_messages, run_batch
 from app.engines.diagnostics import pdms_error, read_engine_log
 from app.engines.iso_options import isolated_options, project_option_files, read_option_file
 from app.engines.pdms import validate_connection, validate_settings
+from app.engines.workspace import engine_workspace_root
 from app.domain.models import InputError
 from app.domain.models import ConflictError
 from app.parsers.text import decode_text
@@ -58,7 +59,7 @@ def run(service, project, values, install, module, macro, directory):
 def inspect(service, project):
     values = settings(service, project)
     install = validate_connection(values)
-    with TemporaryDirectory(prefix='pdms_source_') as temporary:
+    with TemporaryDirectory(prefix='pdms_source_', dir=engine_workspace_root()) as temporary:
         directory = Path(temporary)
         macro = directory/'read.mac'
         macro.write_text(model_macro(directory/'model.xml'), encoding='utf-8')
@@ -146,9 +147,10 @@ def export_group(service, project, values, install, base, options, group):
 
 
 def export_native(service, project, values, install, state, rows, options_data):
+    root = engine_workspace_root()
     for start in range(0, len(rows), EXPORT_BATCH_SIZE):
         group = rows[start:start+EXPORT_BATCH_SIZE]
-        with TemporaryDirectory(prefix='pdms_source_') as temporary:
+        with TemporaryDirectory(prefix='pdms_source_', dir=root) as temporary:
             base = Path(temporary)
             options = base/'options.met'
             options.write_bytes(options_data)

@@ -14,6 +14,7 @@ import pymupdf
 
 from app.domain.connections import dn_mm
 from app.domain.models import InputError
+from app.engines.workspace import engine_workspace_root
 from app.rendering.native_numbers import matches_bands, word_bands
 from app.rendering.leaders import segment_hits_box
 from app.rendering.plt_edits import segment_key
@@ -69,10 +70,7 @@ def ocr_language_directory():
     if str(TESSDATA).isascii():
         return str(TESSDATA), None
     # The Tesseract library on Windows opens language files through a narrow path API.
-    temporary = TemporaryDirectory(prefix='pdms-iso-ocr-')
-    if not temporary.name.isascii():
-        temporary.cleanup()
-        raise InputError('当前临时目录含非 ASCII 字符，无法加载 PLT 切管表识别数据。')
+    temporary = TemporaryDirectory(prefix='pdms-iso-ocr-', dir=engine_workspace_root())
     shutil.copyfile(TESSDATA/'eng.traineddata', Path(temporary.name)/'eng.traineddata')
     return temporary.name, temporary
 

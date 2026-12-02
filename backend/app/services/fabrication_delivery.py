@@ -1,14 +1,14 @@
 """Draw each fabrication assembly with ISODRAFT and package its own takeoff."""
 from collections import defaultdict
 from dataclasses import replace
-import os
 from pathlib import Path
-from tempfile import SpooledTemporaryFile, TemporaryDirectory, gettempdir
+from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from app.domain.file_names import pipeline_stem
 from app.domain.models import ConflictError, InputError
 from app.engines.pdms import restore_idf
+from app.engines.workspace import engine_workspace_root
 from app.rendering.export import render_drawings
 from app.rendering.workbook import table_workbook
 from app.services.cut_table import CUT_COLUMNS
@@ -151,8 +151,7 @@ def draw_detail(source, engine, detail, directory, check_cancel):
 
 def write_pipeline(archive, folder, details, source, engine, step, check_cancel):
     material_rows, cut_rows = [], []
-    root = Path(os.environ.get('PDMS_ISO_ENGINE_ROOT', str(Path(gettempdir())/'pdms_iso_platform')))
-    root.mkdir(parents=True, exist_ok=True)
+    root = engine_workspace_root()
     for index, detail in enumerate(details, 1):
         step(detail.number, index, len(details))
         context = {'管段号': detail.number,
