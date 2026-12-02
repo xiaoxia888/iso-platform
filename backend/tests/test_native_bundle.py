@@ -58,6 +58,11 @@ class NativeBundleTests(TestCase):
                     b"Column 1 Heading ' WELD\n NO' Fill WLDP Width 6\n")
         self.assertEqual(isolated_options(source), expected)
 
+    def test_template_keeps_utf8_bom_so_isodraft_reads_chinese_text(self):
+        title = "POSITION '年产6万吨多功能化学品项目' AT X 425mm Y 68mm CHARHEIGHT 3mm\n"
+        source = (f'OPTIONS DEFAULT\r\n{title}FILE /old/plot\r\n').encode('utf-8-sig')
+        self.assertEqual(isolated_options(source), ('OPTIONS DEFAULT\n' + title).encode('utf-8-sig'))
+
     def test_native_bundle_is_complete_and_all_original_bytes_are_preserved(self):
         with TemporaryDirectory() as temporary:
             root=Path(temporary);original=native_files(root)

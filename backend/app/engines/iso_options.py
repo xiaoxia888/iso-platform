@@ -1,4 +1,5 @@
 """Discover native standards and prepare an isolated ISODRAFT option snapshot."""
+from codecs import BOM_UTF8
 from pathlib import Path
 import re
 
@@ -114,4 +115,6 @@ def isolated_options(data):
         recognized = True
     if not recognized:
         raise InputError('出图模板中没有可用的 ISODRAFT 选项。')
-    return ('\n'.join(commands)+'\n').encode('gb18030')
+    # ISODRAFT uses the BOM to select UTF-8 for non-ASCII template text.
+    encoding = 'utf-8-sig' if data.startswith(BOM_UTF8) else 'gb18030'
+    return ('\n'.join(commands)+'\n').encode(encoding)
