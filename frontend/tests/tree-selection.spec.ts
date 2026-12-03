@@ -39,7 +39,9 @@ test('material numbering fills the two weld-side columns from the selected pipel
   await expect(materials.locator('tbody tr')).toHaveCount(1)
   const file = page.waitForEvent('download')
   await materials.getByRole('link',{name:'导出材料明细',exact:true}).click()
-  expect((await file).suggestedFilename()).toBe('材料明细.xlsx')
+  const downloaded = await file
+  expect(downloaded.suggestedFilename()).toBe('材料明细.csv')
+  expect(await fs.readFile((await downloaded.path())!, 'utf8')).toContain(visibleNumber)
 })
 
 test('the cut table refreshes after stock segmentation and exports the displayed pieces', async ({page, request}) => {
@@ -75,18 +77,24 @@ test('the cut table refreshes after stock segmentation and exports the displayed
   await cuts.getByRole('textbox', {name: '搜索切管表', exact: true}).fill('12000')
   await expect(cuts.getByRole('cell', {name: '1000', exact: true})).toHaveCount(0)
 
-  const excel = page.waitForEvent('download')
+  const filteredDownload = page.waitForEvent('download')
   await cuts.getByRole('link', {name: '导出切管表', exact: true}).click()
-  expect((await excel).suggestedFilename()).toBe('切管表.xlsx')
+  const filteredFile = await filteredDownload
+  expect(filteredFile.suggestedFilename()).toBe('切管表.csv')
+  const filteredTable = await fs.readFile((await filteredFile.path())!, 'utf8')
+  expect(filteredTable.match(/,12000,/g)).toHaveLength(2)
+  expect(filteredTable).not.toContain(',1000,')
 
   const csv = page.waitForEvent('download')
   await page.getByRole('button', {name: '导出', exact: true}).click()
-  await page.getByRole('menuitem', {name: '切管表（CSV）', exact: true}).click()
+  await page.getByRole('menuitem', {name: '切管表', exact: true}).click()
   const file = await csv
   expect(file.suggestedFilename()).toBe('切管表.csv')
   const saved = await file.path()
   expect(saved).toBeTruthy()
-  expect((await fs.readFile(saved!, 'utf8')).match(/,12000,/g)).toHaveLength(2)
+  const table = await fs.readFile(saved!, 'utf8')
+  expect(table.match(/,12000,/g)).toHaveLength(2)
+  expect(table).toContain(',1000,')
 })
 
 test('node selection covers all pages, explicit subsets replace it, and pipe navigation is atomic',async({page,request},info)=>{

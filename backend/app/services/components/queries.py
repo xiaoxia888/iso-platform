@@ -2,7 +2,7 @@
 import io,json,math,csv
 from app.domain.models import InputError
 from app.services.paging import search_value
-from .tables import COLUMNS,write_table
+from .tables import COLUMNS, table_values
 
 
 def object_scope(object_type,job_id='',task_id='',search=''):
@@ -29,13 +29,15 @@ def object_page(store,*,object_type,job_id,search='',page=1,limit=10):
 
 def object_csv(store,object_type,**scope):
     source,values=object_scope(object_type,**scope)
-    source+=" AND json_extract(o.value,'$.enabled')=1 AND json_extract(o.value,'$.number')!=''"
-    stream=io.StringIO(newline='');yield '\ufeff'
-    write_table(stream,object_type,[]);yield stream.getvalue();stream.seek(0);stream.truncate()
+    columns = COLUMNS[object_type]
+    stream = io.StringIO(newline='')
+    writer = csv.writer(stream)
+    writer.writerow(columns)
+    yield '\ufeff' + stream.getvalue()
     with store.connection(serial_stream=True) as db:
         cursor=db.execute("SELECT o.value FROM "+source+" ORDER BY json_extract(j.payload,'$.name'),json_extract(o.value,'$.sequence')",values)
-        writer=csv.writer(stream)
         for value in cursor:
-            row=json.loads(value[0]);cells=row['cells']
-            writer.writerow(["'"+str(cells.get(c,'')) if str(cells.get(c,'')).startswith(('=','+','-','@')) else cells.get(c,'') for c in COLUMNS[object_type]])
-            yield stream.getvalue();stream.seek(0);stream.truncate()
+            stream.seek(0)
+            stream.truncate()
+            writer.writerow(table_values(json.loads(value[0]), columns))
+            yield stream.getvalue()

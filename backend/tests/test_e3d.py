@@ -9,7 +9,7 @@ import pymupdf
 from app.domain.models import Hit, InputError, Plot, Sheet
 from app.domain.rules import WeldRules
 from app.engines.e3d import prepare_e3d, token_pattern
-from app.engines.localized_text import restore_unicode
+from app.engines.localized_text import restore_dxf, restore_unicode
 from app.engines.pdms import replace_text_record
 from app.parsers.idf import parse_idf
 from app.rendering.export import render_drawings
@@ -69,6 +69,24 @@ class E3DTests(TestCase):
             (root/'drawing001.dxf').write_text('0\nTEXT\n1\nQ012\n0\nEOF\n', encoding='ascii')
             with self.assertRaises(InputError):
                 restore_unicode(root, {'Q012000000': '现场加槽10，南北向支撑'})
+
+    def test_dxf_restore_preserves_user_comment_and_native_text(self):
+        marker = 'Q012000000'
+        token = marker.encode('ascii')
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'drawing001.dxf'
+            for encoding in ('utf-8', 'gb18030'):
+                with self.subTest(encoding=encoding):
+                    user = '工程用户'.encode(encoding)
+                    native_text = '原始文字'.encode(encoding)
+                    header = (b'  0\r\nSECTION\r\n  2\r\nHEADER\r\n999\r\nUser:  ' + user
+                              + b'\r\n999\r\n' + token + b'\r\n  0\r\nENDSEC\r\n')
+                    prefix = header + b'  0\r\nSECTION\r\n  2\r\nENTITIES\r\n  0\r\nTEXT\r\n  1\r\n' + native_text + b' '
+                    suffix = b'\r\n  0\r\nENDSEC\r\n  0\r\nEOF\r\n'
+                    path.write_bytes(prefix + token + suffix)
+
+                    self.assertEqual(restore_dxf(path, {marker: '焊口'}), {marker: 1})
+                    self.assertEqual(path.read_bytes(), prefix + rb'\U+710A\U+53E3' + suffix)
 
     def test_adapter_preserves_geometry_units_and_position_records(self):
         data = e3d_source()

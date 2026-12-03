@@ -17,13 +17,19 @@ def refresh_cells(row):
     return row
 
 
-def write_table(stream,object_type,rows,*,round_trip=False):
-    columns=COLUMNS[object_type]+(['匹配标识','元件坐标'] if round_trip else [])
-    writer=csv.writer(stream);writer.writerow(columns)
-    for row in rows:
-        cells=refresh_cells(row)['cells']
-        if round_trip:cells=dict(cells,匹配标识=row['object_id'],元件坐标=coordinate_text(row['xyz_mm']))
-        writer.writerow(["'"+str(cells.get(c,'')) if str(cells.get(c,'')).startswith(('=','+','-','@')) else cells.get(c,'') for c in columns])
+def table_values(row, columns, *, round_trip=False):
+    cells = refresh_cells(row)['cells']
+    if round_trip:
+        cells = dict(cells, 匹配标识=row['object_id'], 元件坐标=coordinate_text(row['xyz_mm']))
+    values = [cells.get(column, '') for column in columns]
+    return ["'" + str(value) if str(value).startswith(('=', '+', '-', '@')) else value for value in values]
+
+
+def write_table(stream, object_type, rows, *, round_trip=False):
+    columns = COLUMNS[object_type] + (['匹配标识', '元件坐标'] if round_trip else [])
+    writer = csv.writer(stream)
+    writer.writerow(columns)
+    writer.writerows(table_values(row, columns, round_trip=round_trip) for row in rows)
 
 
 def export_tables(output,rows):

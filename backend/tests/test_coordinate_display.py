@@ -34,7 +34,8 @@ class CoordinateDisplayTests(unittest.TestCase):
             target = Path(directory)/'welds.csv'
             write_weld_table(target, [row])
             exported = next(csv.DictReader(io.StringIO(target.read_text(encoding='utf-8-sig'))))
-            self.assertEqual(exported, {key:str(value) for key,value in cells.items()})
+            self.assertEqual(exported, {**{key: str(value) for key, value in cells.items()},
+                                        '接口类型': '', '相邻管线号': ''})
         self.assertEqual(row, original)
 
     def test_import_display_is_normalized_but_matching_uses_full_source_precision(self):

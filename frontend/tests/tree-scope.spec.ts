@@ -55,9 +55,27 @@ test('tree scopes run across batches, subset selection stays visible, and export
   await page.getByRole('dialog').getByRole('button',{name:'完成',exact:true}).click()
   await expect(page.getByRole('button',{name:'生成图纸',exact:true})).toBeEnabled()
   await page.getByRole('button',{name:'导出',exact:true}).click()
-  const download=page.waitForEvent('download');await page.getByRole('menuitem',{name:'焊口表（CSV）',exact:true}).click()
+  await expect(page.getByRole('menuitem')).toHaveText([
+    '焊口表', '材料表', '切管表', '支架表', '阀门表', '法兰表', '图纸与交付包', '材质错误清单',
+  ])
+  const download=page.waitForEvent('download');await page.getByRole('menuitem',{name:'焊口表',exact:true}).click()
   const output=await download;const csv=await fs.readFile((await output.path())!,'utf8')
+  expect(output.suggestedFilename()).toBe('焊口表.csv')
+  expect(csv).toContain('相邻管线号')
   expect(csv).toContain('SCOPE-A');expect(csv).toContain('SCOPE-C');expect(csv).not.toContain('SCOPE-B')
+  for (const [label, filename] of [
+    ['材料表', '材料表.csv'], ['支架表', '支架表.csv'], ['阀门表', '阀门表.csv'], ['法兰表', '法兰表.csv'],
+  ]) {
+    await page.getByRole('button', {name:'导出', exact:true}).click()
+    const pendingDownload = page.waitForEvent('download')
+    await page.getByRole('menuitem', {name:label, exact:true}).click()
+    const file = await pendingDownload
+    expect(file.suggestedFilename()).toBe(filename)
+    const table = await fs.readFile((await file.path())!, 'utf8')
+    expect(table).toContain('SCOPE-A')
+    expect(table).toContain('SCOPE-C')
+    expect(table).not.toContain('SCOPE-B')
+  }
   await page.getByRole('button',{name:`ZONE ${z1.name}`,exact:true}).click()
   const segmented=await action(page,request,'管线分段');expect(segmented.progress.total).toBe(2)
   await page.getByRole('button',{name:`SITE ${site.name}`,exact:true}).click()
@@ -72,7 +90,7 @@ test('tree scopes run across batches, subset selection stays visible, and export
   expect(errors).toEqual([])
 })
 
-test('material segmentation exports one workbook then reruns with latest materials',async({page,request},info)=>{
+test('material segmentation exports CSV then reruns with latest materials',async({page,request},info)=>{
   const {project,site,z1}=await seed(page,request)
   const python=path.resolve('../backend/.venv/Scripts/python.exe')
   const token='QA'+Date.now().toString(36).toUpperCase()
@@ -85,13 +103,21 @@ test('material segmentation exports one workbook then reruns with latest materia
   await page.goto('/');await page.getByRole('button',{name:`ZONE ${z1.name}`,exact:true}).click()
   const draw=await action(page,request,'生成图纸');expect(draw.progress.success).toBe(1)
   const segmented=await action(page,request,'管线分段');expect(segmented.progress.failed).toBe(1)
+  await page.getByRole('button',{name:'导出',exact:true}).click()
+  const menuDownload = page.waitForEvent('download')
+  await page.getByRole('menuitem',{name:'材质错误清单',exact:true}).click()
+  const menuFile = await menuDownload
+  expect(menuFile.suggestedFilename()).toBe('材质错误清单.csv')
+  const csv = await fs.readFile((await menuFile.path())!, 'utf8')
+  expect(csv).toContain('管线号,材料代码,材料描述,错误原因,候选材质,受影响元件数')
+  expect(csv).toContain(`MAT-UNKNOWN,P-${token},`)
+
   await page.getByRole('button',{name:'材质错误清单',exact:true}).click()
   const dialog=page.getByRole('dialog');await expect(dialog.getByText('P-'+token,{exact:true})).toBeVisible()
-  const downloading=page.waitForEvent('download');await dialog.getByRole('button',{name:'导出错误清单.xlsx',exact:true}).click()
-  const book=await downloading;expect(book.suggestedFilename()).toBe('材质错误清单.xlsx')
-  const saved=info.outputPath('material-errors.xlsx');await book.saveAs(saved)
-  const sheetCount=execFileSync(python,['-B','-c',"import zipfile,sys;from xml.etree import ElementTree as E;z=zipfile.ZipFile(sys.argv[1]);print(len(E.fromstring(z.read('xl/workbook.xml')).findall('.//{*}sheet')))",saved],{encoding:'utf8'})
-  expect(sheetCount.trim()).toBe('1')
+  const downloading=page.waitForEvent('download');await dialog.getByRole('button',{name:'导出错误清单',exact:true}).click()
+  const dialogFile = await downloading
+  expect(dialogFile.suggestedFilename()).toBe('材质错误清单.csv')
+  expect(await fs.readFile((await dialogFile.path())!, 'utf8')).toBe(csv)
   await page.screenshot({path:info.outputPath('material-error-list.png'),animations:'disabled'})
   await dialog.getByRole('button',{name:'维护材质库',exact:true}).click()
   const material=await request.post('/api/materials',{data:{name:token,group:'CS',aliases:[token],patterns:[],codes:[],description:'测试后维护的材质',enabled:true}})

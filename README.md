@@ -17,7 +17,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\package-windows.ps1 -V
 
 默认产物为 `output\desktop\PDMSIsoWorkbench-Setup-0.1.1.exe`。构建会按依赖锁文件下载和组装运行环境。安装包内含 Python 和 WebView2 离线运行时，适用于已包含 .NET Framework 4.8 或更高版本的 Windows 10/11 x64。装好后从开始菜单打开「管道出图」，在独立窗口中使用。
 
-打包时从仓库的 `data\jobs.sqlite` 提取标准材质、PDMS 原生材质及关联、口径规格、未删除的出图配置和已上传的出图模板。新工作区会在首次启动时载入这些配置。只有初始默认配置且没有任务的旧版工作区也会在升级后载入一次。工程项目、管线、图纸、运行与同步记录、本机引擎设置和凭据不进入安装包。可用 `-ConfigDataDirectory` 指定其他工作区的数据目录，或沿用 `PDMS_ISO_DATA` 环境变量。源码工作区尚未初始化时使用程序自带的默认配置。
+打包时从仓库的 `data` 工作区提取标准材质、PDMS 原生材质及关联、口径规格、未删除的出图配置和已上传的出图模板。新工作区会在首次启动时载入这些配置。只有初始默认配置且没有任务的旧版工作区也会在升级后载入一次。工程项目、管线、图纸、运行与同步记录、本机引擎设置和凭据不进入安装包。可用 `-ConfigDataDirectory` 指定其他工作区的数据目录，或沿用 `PDMS_ISO_DATA` 环境变量。源码工作区尚未初始化时使用程序自带的默认配置。
 
 发布新版时把 `-Version` 改为新版本号。用户运行新安装包即可更新当前 Windows 用户的安装，沿用原安装位置。更新前关闭工作台。配置、项目、图纸和 PDMS 设置默认存放在 `%LOCALAPPDATA%\NJNCC\PDMSIsoWorkbench\data`，更新时继续使用该工作区中的现有数据。源码启动方式默认使用仓库的 `data` 目录。有 PDMS 同步和单 IDF 出图需求的电脑仍使用本机 PDMS。
 

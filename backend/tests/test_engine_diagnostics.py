@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -5,7 +6,7 @@ from unittest.mock import patch
 
 from app.domain.models import InputError
 from app.services.jobs import Jobs
-from tests.fixtures import bundle, idf
+from tests.fixtures import bundle, geometry, idf, text
 
 
 HEADER = 'ERROR detected in pipe /CWR-12401-350-QHA\n'
@@ -14,6 +15,18 @@ OUTPUT = 'The following drawings are in plotfile drawing001.plt\n'
 
 
 class EngineDiagnosticTests(unittest.TestCase):
+    def test_pdms_child_uses_its_workspace_as_windows_temp(self):
+        from app.engines.batch import batch_environment
+
+        user_temp = r'C:\Users\工程用户\AppData\Local\Temp'
+        scratch = Path('C:/ProgramData/PDMSIsoWorkbench-test/scratch')
+        with patch.dict(os.environ, {'TEMP': user_temp, 'TMP': user_temp}):
+            environment = batch_environment(scratch)
+            self.assertEqual(os.environ['TEMP'], user_temp)
+            self.assertEqual(os.environ['TMP'], user_temp)
+        self.assertEqual(environment['TEMP'], str(scratch))
+        self.assertEqual(environment['TMP'], str(scratch))
+
     def test_known_instrument_warning_and_confirmed_underlay_fallback_are_visible(self):
         from app.engines.diagnostics import native_diagnostics
         log = HEADER + '\n' + WARNING + '\n' + OUTPUT + '\nERROR opening underlay plotfileDNF:Directory not found\nThe underlay option has been switched off\n'
@@ -60,6 +73,34 @@ class EngineDiagnosticTests(unittest.TestCase):
         for code, label in [('1057', '支架'), ('1099', '图纸注释')]:
             with self.subTest(code=code), self.assertRaisesRegex(InputError, label+'定位失败'):
                 native_diagnostics(HEADER + f'(35:{code}) ERROR - Unable to position item\n' + OUTPUT)
+
+    def test_restore_identifies_a_failed_platform_marker_without_mislabeling_source_comments(self):
+        from app.engines import pdms
+
+        point = (1000.24, -2.6, 0)
+        support = [geometry(150, point, material=1), text(-39, '1/150')]
+        source_comment = [geometry(149, point), text(-73, 'Original drawing comment')]
+        comment_error = '(35:1099) ERROR - Unable to position comment using co-ordinates given'
+        log = ('Plotted\nERROR detected in pipe /TEST\n'
+               '(35:1057) ERROR - Unable to position support using co-ordinates given\n'
+               f'{comment_error}\n\n- Comment record co-ords are  1000  -3  0\n' + OUTPUT)
+
+        def run(*args):
+            (args[-2]/'engine.log').write_text(log, encoding='utf-8')
+            return 0, 0.1
+
+        with (TemporaryDirectory() as temp,
+              patch.object(pdms, 'validate_settings', return_value=(Path('C:/PDMS'), Path('C:/PDMS/options.met'))),
+              patch.object(pdms, 'run_batch', side_effect=run)):
+            for include_source_comment in (False, True):
+                extra = support + (source_comment if include_source_comment else [])
+                with self.subTest(include_source_comment=include_source_comment), self.assertRaises(InputError) as error:
+                    pdms.restore_idf(idf(extra=extra), 'TEST', {}, 'test-credential', Path(temp)/str(include_source_comment))
+                message = str(error.exception)
+                self.assertIn('支架定位失败（35:1057）', message)
+                self.assertIn(comment_error, message)
+                label = '图纸注释定位失败' if include_source_comment else '平台定位标记放置失败'
+                self.assertIn(f'{label}（35:1099）', message)
 
     def test_pipe_geometry_errors_expose_the_native_reason(self):
         from app.engines.diagnostics import native_diagnostics

@@ -1,6 +1,10 @@
-"""Draw each fabrication assembly with ISODRAFT and package its own takeoff."""
+"""Draw each fabrication assembly and package its own takeoff."""
 from collections import defaultdict
+import csv
 from dataclasses import replace
+from functools import partial
+from io import StringIO
+import json
 from pathlib import Path
 from tempfile import SpooledTemporaryFile, TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -14,16 +18,17 @@ from app.rendering.workbook import table_workbook
 from app.services.cut_table import CUT_COLUMNS
 from app.services.fabrication_details import partition_details
 from app.services.fabrication_idf import detail_transfer, prepare_spool_source
+from app.services.fabrication_paired import PairedFabrication
 from app.services.job_execution import verified_native_cut_table
 from app.services.locating import locate_welds
 from app.services.material_table import DETAIL_COLUMNS
-from app.services.pdms_templates import synchronized_options, synchronized_settings, template_content, template_record
+from app.services.pdms_templates import read_template, synchronized_options, synchronized_settings
 
 
 INDEX_COLUMNS = ('SITE', 'ZONE', '管线号', '管段号', '现场焊口', '预制焊口', '页数', '文件', '说明')
 DETAIL_CUT_COLUMNS = ('管段号', '页码', *CUT_COLUMNS)
 DETAIL_MATERIAL_COLUMNS = ('管段号', *DETAIL_COLUMNS)
-WIDTHS = {'现场焊口': 30, '预制焊口': 30, '说明': 50, '文件': 42, '备注（描述）': 62, '备注': 36}
+WIDTHS = {'现场焊口': 30, '预制焊口': 30, '说明': 50, '文件': 42, '备注': 36}
 
 
 def add_workbook(archive, path, title, columns, records):
@@ -67,25 +72,44 @@ def drawing_settings(service, job):
         _, _, options = selected_options(service, dict(project, pdms_template_id=profile_template), values)
         return values, {'source_options': options}
     if profile_template:
-        return values, {'source_options': template_content(template_record(service.store, profile_template))}
-    if job['mode'] == 'paired':
-        raise InputError('配套文件的预制管段图需要在项目中选择对应的 PDMS 出图模板。')
+        _, data = read_template(service.store, profile_template)
+        return values, {'source_options': data}
     return values, {'template_id': job.get('drawing_template', 'source')}
+
+
+def drawn_piece_numbers(job):
+    result = job.get('result') or {}
+    if not (result.get('pipe_cuts') or {}).get('verified_table') or 'pipe-cuts.json' not in job['artifacts']:
+        return {}
+    try:
+        audit = json.loads((Path(job['artifact_dir']) / 'pipe-cuts.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return {row['physical_key']: row['piece'] for row in audit.get('drawing_pieces', ())}
 
 
 def prepare_pipeline(service, expected, inch_sizes, operation_id):
     with service.store.lock:
         job = check_snapshot(service, expected, operation_id)
-        data = (service.store.directory(job['id'])/'source.idf').read_bytes()
-        model = service.load_model(job)
+        paired = job['mode'] == 'paired'
+        if paired:
+            model, sheets = service.load(job)
+            numbers = drawn_piece_numbers(job)
+        else:
+            data = (service.store.directory(job['id'])/'source.idf').read_bytes()
+            model = service.load_model(job)
     details = list(partition_details(model, job, inch_sizes))
     if not details:
         raise InputError('没有包含有效预制焊口的管段。')
-    settings, options = drawing_settings(service, job)
-    password = service.settings.password()
-    if not password:
-        raise InputError('请先在引擎设置中配置 PDMS 登录信息。')
-    source = prepare_spool_source(data, job['welds'])
+    if paired:
+        draw = PairedFabrication(model, sheets, job, numbers).draw
+    else:
+        settings, options = drawing_settings(service, job)
+        password = service.settings.password()
+        if not password:
+            raise InputError('请先在引擎设置中配置 PDMS 登录信息。')
+        source = prepare_spool_source(data, job['welds'])
+        draw = partial(draw_engine_detail, source, (settings, password, options), engine_workspace_root())
     with service.store.lock:
         current = check_snapshot(service, expected, operation_id)
         previous = current.get('fabrication_numbers', {})
@@ -99,7 +123,7 @@ def prepare_pipeline(service, expected, inch_sizes, operation_id):
                 details[index] = replace(detail, sequence=numbers[detail.identity])
         if numbers != previous:
             service.store.save(dict(current, fabrication_numbers=numbers))
-    return details, source, (settings, password, options)
+    return details, draw
 
 
 def published_cuts(model, rows, sheets, detail):
@@ -149,9 +173,13 @@ def draw_detail(source, engine, detail, directory, check_cancel):
     return (destination/'drawing.pdf').read_bytes(), cuts, len(sheets)
 
 
-def write_pipeline(archive, folder, details, source, engine, step, check_cancel):
+def draw_engine_detail(source, engine, root, detail, check_cancel):
+    with TemporaryDirectory(dir=root, prefix='spool_') as temporary:
+        return draw_detail(source, engine, detail, Path(temporary), check_cancel)
+
+
+def write_pipeline(archive, folder, details, draw, step, check_cancel):
     material_rows, cut_rows = [], []
-    root = engine_workspace_root()
     for index, detail in enumerate(details, 1):
         step(detail.number, index, len(details))
         context = {'管段号': detail.number,
@@ -160,8 +188,7 @@ def write_pipeline(archive, folder, details, source, engine, step, check_cancel)
                    '预制焊口': ' / '.join(weld.label for weld in detail.welds
                                      if weld.label and weld.row['classification'] == 'shop')}
         try:
-            with TemporaryDirectory(dir=root, prefix='spool_') as temporary:
-                pdf, cuts, count = draw_detail(source, engine, detail, Path(temporary), check_cancel)
+            pdf, cuts, count = draw(detail, check_cancel)
         except (InputError, OSError) as error:
             yield {**context, '说明': str(error)}
             continue
@@ -171,7 +198,11 @@ def write_pipeline(archive, folder, details, source, engine, step, check_cancel)
         cut_rows.extend(cuts)
         yield {**context, '页数': count, '文件': path}
     if material_rows:
-        add_workbook(archive, f'{folder}/材料表.xlsx', '材料表', DETAIL_MATERIAL_COLUMNS, material_rows)
+        with StringIO(newline='') as stream:
+            writer = csv.DictWriter(stream, DETAIL_MATERIAL_COLUMNS, extrasaction='ignore')
+            writer.writeheader()
+            writer.writerows(material_rows)
+            archive.writestr(f'{folder}/材料表.csv', stream.getvalue().encode('utf-8-sig'))
         add_workbook(archive, f'{folder}/切管表.xlsx', '切管表', DETAIL_CUT_COLUMNS, cut_rows)
 
 
@@ -188,9 +219,9 @@ def export_fabrication_details(service, jobs, *, operation_id=None,
                            'ZONE': hierarchy.get('zone_name', '')}
                 progress(expected, '', 0, 0)
                 try:
-                    details, source, engine = prepare_pipeline(service, expected, inch_sizes, operation_id)
+                    details, draw = prepare_pipeline(service, expected, inch_sizes, operation_id)
                     folder = reserve_pipeline_folder(expected['name'], folders)
-                    written = list(write_pipeline(archive, folder, details, source, engine,
+                    written = list(write_pipeline(archive, folder, details, draw,
                                    lambda number, row, total: progress(expected, number, row, total), check_cancel))
                 except (InputError, OSError, ConflictError) as error:
                     written = [{'说明': str(error) if not isinstance(error, OSError) else '管线源文件无法读取。'}]

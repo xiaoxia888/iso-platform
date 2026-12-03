@@ -2,8 +2,6 @@
 from dataclasses import replace
 from itertools import pairwise
 
-import pymupdf
-
 from app.domain.models import InputError, Plot, PlotPatch
 from app.rendering.export import draw_weld_labels
 from app.rendering.layout import place_labels
@@ -12,10 +10,11 @@ from app.rendering.native_pdf import draw_pdf_base
 from app.rendering.plt_edits import pdf_edit_overlay
 from app.rendering.plt_pdf import PT, draw_plt_base
 from app.services.fabrication_native_layout import (continuation_annotations, cut_source, dimension_ink,
-                                                    material_frames, native_dimension_style, rectangular_difference)
-from app.services.fabrication_native_tables import material_codes, material_edits, native_cut_text
-from app.services.paired_cut_dimensions import PaperAxis, mark_piece
-from app.services.paired_cut_table import box_contains, rectangle
+                                                    native_dimension_style, rectangular_difference)
+from app.services.fabrication_native_tables import material_edits, native_cut_text
+from app.services.paired_cut_dimensions import PaperAxis, mark_net_length, mark_piece, net_length_style
+from app.services.paired_cut_glyphs import bounds
+from app.services.paired_cut_table import append_cut_row, rectangle, table_row_positions
 
 
 def preserve_table_rules(sheet, masks):
@@ -54,72 +53,112 @@ def retained_plot(template, masks, paths):
     return Plot(width, height, result, [line for path in result for line in pairwise(path)], original.commands, text)
 
 
-def same_project_styles(template, detail, native, original, welds, styles, numbers, used):
+def same_project_styles(template, detail, native, original, welds, styles, numbers):
     """Resolve original cut numbers, reference boxes and dimension rules before drawing."""
     selected = []
+    used = set(numbers.values())
+    next_number = max((int(row.number.split('.')[0]) for row in template.tables.cuts), default=0) + 1
     items = {item.key: item for item in detail.items}
     for cut in detail.cuts:
         a, b = sorted(native.points[end] for end in cut.ends)
         axis = PaperAxis(a, b)
         row, tag, base_axis = cut_source(template, cut, items[cut.key], original, welds, axis)
-        number = numbers.get(cut.key, f'<{row.number}>')
-        if (native.page, number) in used:
-            suffix = 2
-            while (native.page, f'<{row.number}.{suffix}>') in used:
-                suffix += 1
-            number = f'<{row.number}.{suffix}>'
-        style = native_dimension_style(template.sheet, base_axis, styles=styles)
+        number = numbers.get(cut.key)
+        if number is None:
+            number = f'<{row.number}>'
+            if number in used:
+                while f'<{next_number}>' in used:
+                    next_number += 1
+                number = f'<{next_number}>'
+                next_number += 1
+        used.add(number)
+        try:
+            style = native_dimension_style(template.sheet, base_axis, styles=styles)
+        except InputError:
+            style = None
         selected.append((cut, row, tag, axis, style, number))
     return selected
 
 
-def render_fabrication_detail(model, job, detail, native, template, original, styles, numbers, used):
+def cut_table_paths(template, masks, selected):
     sheet, tables = template.sheet, template.tables
-    selected = same_project_styles(template, detail, native, original, job['welds'], styles, numbers, used)
+    slots = sorted(tables.cuts, key=lambda row: (-row.piece.center[1], row.column))
+    patch = PlotPatch()
+    for slot, (cut, source, _, _, _, number) in zip(slots, selected):
+        patch.added.extend(native_cut_text(sheet, tables, slot, cut, number, bore=source.bore.text))
+    if len(selected) > len(slots):
+        cleared = replace(sheet, plot=retained_plot(template, masks, ()))
+        columns = table_row_positions(sheet, tables.cuts, tables.font)
+        reserved = {}
+        for cut, source, _, _, _, number in selected[len(slots):]:
+            append_cut_row(cleared, patch, columns, source, number, cut.length, reserved, tables.font)
+    return patch.added
+
+
+def detail_window(frame):
+    left, bottom, right, top = frame.window
+    middle = (top + bottom) / 2
+    low = max([bottom + 1, *(box[3] for box in frame.protected if box[3] < middle)])
+    high = min([top - 1, *(box[1] for box in frame.protected if box[1] > middle)])
+    return left, low, right, high
+
+
+def centered_shift(window, paths):
+    left, low, right, high = window
+    x0, y0, x1, y1 = bounds(point for path in paths for point in path)
+    if x1 - x0 > right - left - 2 or y1 - y0 > high - low - 2:
+        raise InputError('原图绘图区无法容纳本段图形和标注。')
+    dx, dy = (left + right - x0 - x1) / 2, (low + high - y0 - y1) / 2
+    return dx, dy
+
+
+def render_fabrication_detail(document, model, job, detail, native, template, original, styles, numbers, fitting_labels):
+    sheet, tables = template.sheet, template.tables
+    selected = same_project_styles(template, detail, native, original, job['welds'], styles, numbers)
     table_masks, table_paths = material_edits(sheet, tables, detail, model)
-    indexes = {row.code: row.serial for row in tables.material}
-    material_numbers = {key: indexes[code] for key, code in material_codes(detail, model).items()}
-    if not all(material_numbers.values()):
-        raise InputError('原图材料表的序号缺少可核对的笔画。')
     masks = [*template.drawing_masks, *preserve_table_rules(sheet, [tables.cut_box, *table_masks])]
-    fit_paths = [*native.paths, *continuation_annotations(sheet, native)]
-    if not selected and detail.materials:
-        fit_paths.extend(material_frames(template, native, detail, model))
-    for cut, source, tag, axis, style, number in selected:
-        table_paths.extend(native_cut_text(sheet, tables, source, cut, number))
-        fit_paths.extend(dimension_ink(axis, style, tables.font, cut.length))
-    window = template.frame.window
-    if any(not box_contains(window, point) for path in fit_paths for point in path):
-        raise InputError('本段图元或尺寸超出原图绘图区。')
-    paths = [*fit_paths, *table_paths]
-    plot = retained_plot(template, masks, paths)
-    patch = PlotPatch(text_masks=[rectangle(box) for box in masks])
-    edited = replace(sheet, plot=plot, plot_patch=patch)
+    table_paths.extend(cut_table_paths(template, masks, selected))
+    body = [*native.paths, *fitting_labels, *continuation_annotations(sheet, native)]
+    for cut, _, _, axis, style, _ in selected:
+        if style:
+            body.extend(dimension_ink(axis, style, tables.font, cut.length))
+    plot = retained_plot(template, masks, body)
     # Large title and table rectangles are suitable for label placement, but
     # their rotated bounding boxes cover the tube when placing a piece tag.
-    local = replace(edited, plot=replace(plot, text_boxes=[]))
-    for _, source, tag, axis, style, number in selected:
-        mark_piece(local, patch, axis, (0., axis.length), number, style[0], tables.font, tag, remote=True)
-    if any(not box_contains(window, point) for path in patch.added for point in path):
-        raise InputError('原图件号超出绘图区。')
-    plot.paths.extend(patch.added)
-    plot.segments.extend(line for path in patch.added for line in pairwise(path))
-    plot.text_boxes.extend(patch.text_boxes)
-    patch.added = [*paths, *patch.added]
-    welds = [dict(weld.row, location={'page': sheet.number, 'x_mm': native.points[weld.point][0],
-                                     'y_mm': native.points[weld.point][1]}) for weld in detail.welds]
+    local = replace(sheet, plot=replace(plot, text_boxes=[]))
+    marks = PlotPatch()
+    for cut, _, tag, axis, style, number in selected:
+        span = (0., axis.length)
+        mark_piece(local, marks, axis, span, number, style[0] if style else 0., tables.font, tag, remote=True)
+        if not style:
+            mark_net_length(local, marks, axis, span, cut.length, net_length_style(tables.font))
+    body.extend(marks.added)
+    left, low, right, high = detail_window(template.frame)
+    dx, dy = centered_shift((left, low, right, high - 8), body)
+    body = [[(x + dx, y + dy) for x, y in path] for path in body]
+    paths = [*body, *table_paths]
+    plot = retained_plot(template, masks, paths)
+    plot.text_boxes.extend((a + dx, b + dy, c + dx, d + dy) for a, b, c, d in marks.text_boxes)
+    title = ((left + right) / 2 - 23, high - 7, (left + right) / 2 + 23, high)
+    plot.text_boxes.append(title)
+    patch = PlotPatch(added=paths, text_masks=[rectangle(box) for box in masks])
+    edited = replace(sheet, plot=plot, plot_patch=patch)
+    welds = []
+    for weld in detail.welds:
+        x, y = native.points[weld.point]
+        welds.append(dict(weld.row, location={'page': sheet.number, 'x_mm': x + dx, 'y_mm': y + dy}))
     placements = place_labels(edited, welds)
-    if any(row.get('error') or row.get('overlap') for row in placements):
+    if len(placements) != sum(bool(row.get('number')) for row in welds) or any(
+            row.get('error') or row.get('overlap') for row in placements):
         raise InputError('原图样式的焊口编号无法在本段清晰放置。')
-    with pymupdf.open() as document:
-        page = document.new_page(width=plot.width_mm*PT, height=plot.height_mm*PT)
-        if sheet.base_pdf:
-            draw_pdf_base(page, edited)
-            pdf_edit_overlay(page, edited)
-        else:
-            draw_plt_base(page, plot)
-        draw_weld_labels(page, edited, placements)
-        document.set_metadata({'title': f'{job["name"]} {detail.number}',
-                               'subject': f'原图第 {sheet.number} 页预制详图'})
-        cut_numbers = {cut.key: number for cut, _, _, _, _, number in selected}
-        return document.tobytes(garbage=4, deflate=True), cut_numbers, material_numbers
+    page = document.new_page(width=plot.width_mm * PT, height=plot.height_mm * PT)
+    if sheet.base_pdf:
+        draw_pdf_base(page, edited)
+        pdf_edit_overlay(page, edited)
+    else:
+        draw_plt_base(page, plot)
+    draw_weld_labels(page, edited, placements)
+    x0, y0, x1, y1 = title
+    page.insert_textbox((x0 * PT, (plot.height_mm - y1) * PT, x1 * PT, (plot.height_mm - y0) * PT),
+                        f'预制管段 {detail.number}', fontsize=2.8 * PT, fontname='china-s', align=1)
+    return [(cut, number) for cut, _, _, _, _, number in selected]

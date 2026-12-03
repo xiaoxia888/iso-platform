@@ -16,8 +16,7 @@ from app.api.schemas import ClassificationBatch, EngineSettings, Revision, RuleU
 from app.domain.models import ConflictError, InputError
 from app.domain.file_names import pipeline_stem
 from app.identity import APP_TITLE, SERVICE_ID
-from app.rendering.export import weld_workbook, write_weld_table
-from app.rendering.workbook import XLSX_MEDIA_TYPE
+from app.rendering.export import write_weld_table
 from app.services.jobs import Jobs, public_job
 from app.api.project_routes import router as project_router
 from app.api.material_routes import router as material_router
@@ -214,12 +213,6 @@ def create_app(data_root=None, start_worker=True, frontend_root=None, *, initial
             write_weld_table(path, jobs.store.get(job_id)['welds'])
             data = path.read_bytes()
         return Response(data, media_type='text/csv; charset=utf-8', headers={'Content-Disposition': 'attachment; filename="welds.csv"'})
-
-    @app.get('/api/jobs/{job_id}/welds.xlsx')
-    def weld_excel(job_id: str, request: Request):
-        job = request.app.state.jobs.store.get(job_id)
-        return Response(weld_workbook([job]), media_type=XLSX_MEDIA_TYPE,
-                        headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
 
     @app.get('/api/jobs/{job_id}/working-idf')
     def working_idf(job_id: str, request: Request):

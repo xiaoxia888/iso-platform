@@ -89,7 +89,7 @@ test('node table import keeps only imported welds and updates support valve and 
   job=await(await request.get('/api/jobs/'+a.id)).json();expect(job.result.component_annotations).toBe(3)
 })
 
-test('segmentation progress dialog exports one error workbook and stays available after completion',async({page,request},info)=>{
+test('segmentation progress dialog exports error CSV and stays available after completion',async({page,request},info)=>{
   const {project,zone}=await seed(page,request)
   const python=path.resolve('../backend/.venv/Scripts/python.exe')
   const data=execFileSync(python,['-B','-c',"from tests.fixtures import idf;import sys;sys.stdout.buffer.write(idf(length=25000).replace(b'TEST',b'SEG-UNKNOWN').replace(b'CS',b'ZZ'))"],{cwd:path.resolve('../backend'),windowsHide:true})
@@ -123,7 +123,11 @@ test('segmentation progress dialog exports one error workbook and stays availabl
   showLongPipeline = false
   await page.setViewportSize({width:1487,height:1058})
   await expect(dialog.getByText('成功 0 · 失败 1',{exact:true})).toBeVisible();await expect(dialog.getByRole('button',{name:'完成',exact:true})).toBeVisible()
-  const download=page.waitForEvent('download');await dialog.getByRole('button',{name:'下载错误清单',exact:true}).click();const book=await download;expect(book.suggestedFilename()).toBe('材质错误清单.xlsx');await book.saveAs(info.outputPath('material-errors.xlsx'))
+  const download=page.waitForEvent('download')
+  await dialog.getByRole('button',{name:'下载错误清单',exact:true}).click()
+  const file=await download
+  expect(file.suggestedFilename()).toBe('材质错误清单.csv')
+  expect(await fs.readFile((await file.path())!, 'utf8')).toContain('SEG-UNKNOWN,P-ZZ,')
   await page.screenshot({path:info.outputPath('segmentation-progress.png'),animations:'disabled'});await dialog.getByRole('button',{name:'完成',exact:true}).click()
   await page.getByRole('button',{name:'查看进度',exact:true}).click();await expect(dialog.getByText('已处理 1/1 条管线',{exact:true})).toBeVisible()
 })

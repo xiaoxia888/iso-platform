@@ -6,7 +6,7 @@ import math
 import pymupdf
 
 from app.domain.models import InputError, Plot
-from app.domain.geometry import subtract
+from app.domain.geometry import segment_distance, subtract
 from app.rendering.native_numbers import matches_bands, word_bands
 from app.rendering.plt_pdf import PT, draw_plt_base
 from app.services.native_port_geometry import axis_evidence
@@ -243,14 +243,17 @@ def translated_pen_paths(paths, origin, target):
     return [[(x+dx, y+dy) for x, y in path] for path in paths]
 
 
-def original_shop_weld(sheet, words):
-    """Find the native butt glyph under the SHOP WELD legend."""
+def original_weld_legend(sheet, words, classification):
+    """Find the project's documented shop or field weld strokes on this sheet."""
+    caption_word = {'shop': 'SHOP', 'field': 'FIELD'}.get(classification)
+    if caption_word is None:
+        return None
     labels = [(word.center, word.text.upper().strip('.')) for word in words]
     glyphs = [mark for mark in native_weld_symbols(sheet.plot, capture_paths=True)
               if mark['kind'] == 'native-filled-butt-symbol' and mark.get('paths')]
     candidates = {}
     for (x, y), value in labels:
-        if value != 'SHOP':
+        if value != caption_word:
             continue
         for (wx, wy), caption in labels:
             if caption != 'WELD' or abs(wx-x) > 3 or not 1 < y-wy < 6:
@@ -272,20 +275,34 @@ def original_shop_weld(sheet, words):
                         and abs((left+right)/2-gx) <= .25 and abs((low+high)/2-gy) <= .25
                         and not any(math.dist((gx, gy), key) < .24 for key in candidates)):
                     candidates[(gx, gy)] = [path]
-    return next(iter(candidates.items())) if len(candidates) == 1 else None
+    if len(candidates) != 1:
+        return None
+    center, paths = next(iter(candidates.items()))
+    # The field-weld legend can place an X over the same filled butt glyph.
+    if classification == 'field':
+        crosses = [path for path in sheet.plot.paths if len(path) == 2
+                   and all(math.dist(point, center) < 2.7 for point in path)
+                   and all(abs(a-b) > 1.5 for a, b in zip(*path))
+                   and segment_distance(center, *path)[0] < .18]
+        slopes = {(b[0]-a[0])*(b[1]-a[1]) > 0 for a, b in crosses}
+        if len(crosses) != 2 or len(slopes) != 2:
+            return None
+        paths = [*paths, *crosses]
+    return center, paths
 
 
-def cut_weld_paths(sheet, axis, point, marks, legend=None):
+def cut_weld_paths(sheet, axis, point, marks, legend=None, *, prefer_legend=False):
     """Translate a proven original butt mark of the same paper direction."""
     local = [center for center in marks if min(math.dist(center, end) for end in (axis.start, axis.end)) <= .3]
     candidates = local or [center for center in marks if axis_evidence(sheet.plot, center, axis.direction)]
-    if not candidates:
+    if prefer_legend or not candidates:
         if legend:
             (x0, y0), paths = legend
             ux, uy = axis.direction
             x, y = point
             return [[(x+(a-x0)*ux-(b-y0)*uy, y+(a-x0)*uy+(b-y0)*ux)
                      for a, b in path] for path in paths]
+    if not candidates:
         raise InputError(f'第 {sheet.number} 页缺少可复用的同方向对接焊口符号。')
     center = min(candidates, key=lambda p: math.dist(p, point))
     return translated_pen_paths(marks[center], center, point)

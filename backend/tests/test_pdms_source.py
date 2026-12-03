@@ -309,6 +309,45 @@ class NativeSourceTests(TestCase):
         self.assertEqual(templates[0]['profile_count'], 1)
         self.assertEqual(self.client.delete(f'/api/pdms-templates/{template["id"]}').status_code, 409)
 
+    def test_upload_overwrites_same_name_in_template_store_and_preserves_binding(self):
+        endpoint = '/api/pdms-templates'
+        old_options = b'OPTIONS DEFAULT\nSIZE A2\n'
+        new_options = b'OPTIONS DEFAULT\nSIZE A3\nCUTTINGLIST ON\n'
+        uploaded = self.client.post(endpoint, files={'file': ('项目图框.met', old_options)})
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        template_id = uploaded.json()['id']
+        profile = self.client.post('/api/profiles', json={
+            'name': 'Default native template', 'pdms_template_id': template_id,
+        }).json()
+        bound = self.client.put(f'/api/projects/{self.project["id"]}', json={
+            'name': self.project['name'], 'revision': self.project['revision'],
+            'profile_id': profile['id'], 'pdms_source': self.project['pdms_source'],
+        })
+        self.assertEqual(bound.status_code, 200, bound.text)
+
+        replaced = self.client.post(endpoint, files={'file': ('项目图框.MET', new_options)})
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        self.assertEqual(replaced.json()['id'], template_id)
+        self.assertEqual(replaced.json()['size'], len(new_options))
+        self.assertEqual(replaced.json()['profile_count'], 1)
+        self.assertTrue(replaced.json()['replaced'])
+        listed = self.client.get(endpoint).json()['items']
+        self.assertEqual([item['id'] for item in listed], [template_id])
+        stored_file, = (self.service.store.root / 'pdms-templates').glob('*.met')
+        self.assertEqual(stored_file.read_bytes(), new_options)
+        self.assertEqual(self.service.profiles.get(profile['id'])['pdms_template_id'], template_id)
+        project = self.service.projects.get(self.project['id'])
+        self.assertEqual(project['pdms_template_id'], template_id)
+
+        invalid = self.client.post(endpoint, files={'file': ('项目图框.met', b'UNSUPPORTED OPTION\n')})
+        self.assertEqual(invalid.status_code, 400, invalid.text)
+        self.assertEqual(self.client.get(f'{endpoint}/{template_id}/file').content, new_options)
+        self.assertEqual(stored_file.read_bytes(), new_options)
+        with patch.object(pdms_sync, 'validate_connection', return_value=self.options.parent):
+            _, filename, data = pdms_sync.selected_options(
+                self.service, project, pdms_sync.settings(self.service, project))
+        self.assertEqual((filename, data), ('项目图框.met', new_options))
+
     def test_incomplete_resync_retains_the_current_native_drawing(self):
         from tests.test_native_bundle import native_files
         inventory=[dict(name='/TEST',ref='=1/2',site='/S',zone='/Z',branches=[dict(name='/B1',ref='=1/3')])]

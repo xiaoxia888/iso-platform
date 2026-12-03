@@ -17,7 +17,7 @@ from app.parsers.text import decode_text
 from app.services.drawing_tree import DrawingTree
 from app.services.storage import timestamp
 from app.services.pdms_sync_state import PdmsSyncState
-from app.services.pdms_templates import source_options_path, template_content, template_record
+from app.services.pdms_templates import read_template, source_options_path
 
 EXPORT_BATCH_SIZE = 8
 
@@ -95,8 +95,8 @@ def selected_options(service, project, values):
             raise InputError(f'PDMS 工程中找不到模板 {name}，请在项目设置中重新选择。')
     elif template_id and not source.get('options'):
         install = validate_connection(values)
-        record = template_record(service.store, template_id)
-        return install, record['name'], template_content(record)
+        filename, data = read_template(service.store, template_id)
+        return install, filename, data
     else:
         install, path = validate_settings(values)
     return install, str(path), read_option_file(path)

@@ -26,12 +26,17 @@ def table_page(columns, rows, search, page, limit):
 
 def table_download(title, columns, rows, file_format, widths, *, search=''):
     values = ([item['cells'][column] for column in columns] for item in filtered_rows(rows, search))
-    headers = {'Content-Disposition': "attachment; filename*=UTF-8''" + quote(f'{title}.{file_format}')}
     if file_format == 'xlsx':
+        headers = {'Content-Disposition': "attachment; filename*=UTF-8''" + quote(f'{title}.xlsx')}
         content = table_workbook(title, columns, [widths.get(column, 13) for column in columns], values)
         return Response(content, media_type=XLSX_MEDIA_TYPE, headers=headers)
+    return csv_download(title, columns, values)
+
+
+def csv_download(title, columns, values):
     stream = io.StringIO(newline='')
     writer = csv.writer(stream)
     writer.writerow(columns)
     writer.writerows(values)
+    headers = {'Content-Disposition': "attachment; filename*=UTF-8''" + quote(f'{title}.csv')}
     return Response(stream.getvalue().encode('utf-8-sig'), media_type='text/csv; charset=utf-8', headers=headers)

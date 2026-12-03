@@ -74,7 +74,10 @@ def restore_pdf(path, labels, font):
 
 
 def restore_dxf(path, labels):
-    lines = path.read_text(encoding='ascii').splitlines()
+    # Only the group codes and our markers need to be ASCII. Round-trip the
+    # original bytes in native text and metadata without guessing a code page.
+    with path.open(encoding='ascii', errors='surrogateescape', newline='') as source:
+        lines = source.readlines()
     counts, entity = Counter(), ''
     pattern = token_pattern(labels)
 
@@ -93,7 +96,9 @@ def restore_dxf(path, labels):
             entity = lines[index+1].strip()
         elif entity in {'TEXT', 'MTEXT', 'ATTRIB', 'ATTDEF'} and code in {'1', '3'}:
             lines[index+1] = pattern.sub(replace, lines[index+1])
-    path.write_text('\r\n'.join(lines)+'\r\n', encoding='ascii', newline='')
+    staged = path.with_suffix('.localized.dxf')
+    staged.write_text(''.join(lines), encoding='ascii', errors='surrogateescape', newline='')
+    os.replace(staged, path)
     return counts
 
 

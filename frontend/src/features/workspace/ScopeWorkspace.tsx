@@ -26,6 +26,15 @@ type Tree=ReturnType<typeof useTreeScope>
 type Props={tree:Tree;job:Job|null;project?:Project;working:boolean;browsing:boolean;onBrowse:()=>void;onOpen:(row:TreePipeline)=>void;onDelete:(row:TreePipeline)=>void;onDeleted:(ids:string[])=>Promise<void>;onTablesImported:()=>Promise<void>;onChange:(action:()=>Promise<Job>)=>Promise<Job|null>;onProjects:()=>void;onMaterials:()=>void;focus:AnnotationFocus|null;onFocus:(value:AnnotationFocus|null)=>void}
 
 const scopeKey=(scope:TreeScope)=>JSON.stringify([scope.project_id,scope.kind,scope.node_id||'',[...(scope.job_ids||[])].sort()])
+const scopeExports = [
+  ['welds', '焊口表'],
+  ['materials', '材料表'],
+  ['cuts', '切管表'],
+  ['support', '支架表'],
+  ['valve', '阀门表'],
+  ['flange', '法兰表'],
+  ['drawings', '图纸与交付包'],
+] as const
 
 export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpen,onDelete,onDeleted,onTablesImported,onChange,onProjects,onMaterials,focus}:Props){
   const [search,setSearch]=useState(''),[filter,setFilter]=useState('all'),[page,setPage]=useState(1),[limit,setLimit]=useState(20)
@@ -69,11 +78,13 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
       <Button size="sm" variant="outline" disabled={disabled||!targetCount} onClick={()=>{void tree.run('fabrication')}}>生成预制管段图</Button>
       <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" disabled={disabled||exporting||!targetCount}><Download data-icon="inline-start"/>{exporting?'导出中…':'导出'}<ChevronDown data-icon="inline-end"/></Button></DropdownMenuTrigger>
         <DropdownMenuContent>
-          <DropdownMenuGroup>{([['welds-xlsx','焊口表（Excel）'],['welds','焊口表（CSV）'],['materials-xlsx','材料表（Excel）'],['materials','材料表（CSV）'],['cuts-xlsx','切管表（Excel）'],['cuts','切管表（CSV）'],['support','支架表'],['valve','阀门表'],['flange','法兰表'],['drawings','图纸与交付包']] as const).map(([kind,label])=>
-            <DropdownMenuItem key={kind} onSelect={()=>{void exportScope(kind)}}>{label}</DropdownMenuItem>)}
+          <DropdownMenuGroup>
+            {scopeExports.map(([kind, label]) => (
+              <DropdownMenuItem key={kind} onSelect={() => { void exportScope(kind) }}>{label}</DropdownMenuItem>
+            ))}
           </DropdownMenuGroup>
           <DropdownMenuSeparator/>
-          <DropdownMenuGroup><DropdownMenuItem onSelect={()=>{void exportScope('material-errors')}}>材质错误清单.xlsx</DropdownMenuItem></DropdownMenuGroup>
+          <DropdownMenuGroup><DropdownMenuItem onSelect={()=>{void exportScope('material-errors')}}>材质错误清单</DropdownMenuItem></DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -100,5 +111,5 @@ export function ScopeWorkspace({tree,job,project,working,browsing,onBrowse,onOpe
 function MaterialErrors({scope,signature,version,exporting,onExport,onMaterials,onClose}:{scope:TreeScope;signature:string;version:string;exporting:boolean;onExport:()=>void;onMaterials:()=>void;onClose:()=>void}){
   const [search,setSearch]=useState(''),[page,setPage]=useState(1),[limit,setLimit]=useState(10)
   const {data,loading}=usePageQuery(signal=>api.scopeMaterialErrors(scope,search,page,limit,signal),[signature,version,search,page,limit])
-  return <Dialog open onOpenChange={open=>{if(!open)onClose()}}><DialogContent className="material-error-dialog"><DialogHeader><DialogTitle>材质错误清单</DialogTitle><DialogDescription>同一管线的相同材料问题合并显示。维护材质后重新执行管线分段，会自动使用当前材质库。</DialogDescription></DialogHeader><Input aria-label="搜索材质错误" placeholder="搜索管线、材料代码或描述" value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}}/><div className="scope-table"><Table><TableHeader><TableRow>{['管线号','材料代码','材料描述','错误原因','候选材质','受影响元件数'].map(label=><TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody><TableMessage columns={6} loading={loading} empty={!data?.items.length}/>{!loading?data?.items.map((row,index)=><TableRow key={index}><TableCell>{row.pipeline}</TableCell><TableCell>{row.code||'—'}</TableCell><TableCell className="scope-reason">{row.description}</TableCell><TableCell>{row.reason}</TableCell><TableCell>{row.matches||'—'}</TableCell><TableCell>{row.count}</TableCell></TableRow>):null}</TableBody></Table></div><PageControls label="材质问题" total={data?.filtered||0} page={data?.page||1} limit={limit} loading={loading} onPage={setPage} onLimit={value=>{setLimit(value);setPage(1)}}/><DialogFooter><Button variant="outline" onClick={()=>{onClose();onMaterials()}}>维护材质库</Button><Button disabled={exporting} onClick={onExport}><Download data-icon="inline-start"/>导出错误清单.xlsx</Button></DialogFooter></DialogContent></Dialog>
+  return <Dialog open onOpenChange={open=>{if(!open)onClose()}}><DialogContent className="material-error-dialog"><DialogHeader><DialogTitle>材质错误清单</DialogTitle><DialogDescription>同一管线的相同材料问题合并显示。维护材质后重新执行管线分段，会自动使用当前材质库。</DialogDescription></DialogHeader><Input aria-label="搜索材质错误" placeholder="搜索管线号、材料代码或描述" value={search} onChange={e=>{setSearch(e.target.value);setPage(1)}}/><div className="scope-table"><Table><TableHeader><TableRow>{['管线号','材料代码','材料描述','错误原因','候选材质','受影响元件数'].map(label=><TableHead key={label}>{label}</TableHead>)}</TableRow></TableHeader><TableBody><TableMessage columns={6} loading={loading} empty={!data?.items.length}/>{!loading?data?.items.map((row,index)=><TableRow key={index}><TableCell>{row.pipeline}</TableCell><TableCell>{row.code||'—'}</TableCell><TableCell className="scope-reason">{row.description}</TableCell><TableCell>{row.reason}</TableCell><TableCell>{row.matches||'—'}</TableCell><TableCell>{row.count}</TableCell></TableRow>):null}</TableBody></Table></div><PageControls label="材质问题" total={data?.filtered||0} page={data?.page||1} limit={limit} loading={loading} onPage={setPage} onLimit={value=>{setLimit(value);setPage(1)}}/><DialogFooter><Button variant="outline" onClick={()=>{onClose();onMaterials()}}>维护材质库</Button><Button disabled={exporting} onClick={onExport}><Download data-icon="inline-start"/>导出错误清单</Button></DialogFooter></DialogContent></Dialog>
 }

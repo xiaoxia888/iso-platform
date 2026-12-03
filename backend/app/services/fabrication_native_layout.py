@@ -227,7 +227,7 @@ def material_frames(template, native, detail, model):
     from app.services.fabrication_native_tables import stock_quantities
 
     codes = {code for code, _ in stock_quantities(detail, model)}
-    if len(detail.items) > 1:
+    if len(detail.items) > 1 or detail.items[0].part.kind == 'flange':
         return flange_material_frames(template, native, detail, model)
     serials = {row.serial for row in template.tables.material if row.code in codes and row.serial}
     if len(codes) != 1 or len(serials) != 1:
@@ -336,12 +336,28 @@ def trailing_serial(sheet, box, number, font):
     return any(boxed_serial(sheet, (x-.08, low, right, high), number, font) for x in origins)
 
 
+def flange_fields(sheet, words):
+    """Keep only the ink of the fields belonging to this fabrication detail."""
+    fields = {}
+    for word in words:
+        text = word.text.upper()
+        matches = list(re.finditer(r'([FGB])([0-9SOIL]+)', text))
+        if not matches or not (ink := word_bands(sheet.plot, word, mixed=True)):
+            continue
+        for match in matches:
+            key = match[1] + match[2].translate(str.maketrans('SOIL', '5011'))
+            fields[key] = [line for _, _, strokes in ink[2][match.start():match.end()] for line in strokes]
+    return fields
+
+
 def flange_material_frames(template, native, detail, model):
     from app.services.fabrication_native_tables import material_codes
     from app.services.paired_cut_glyphs import region_words
 
     numbers = {row.code: row.serial for row in template.tables.material}
     codes = material_codes(detail, model)
+    if any(not numbers.get(code) for code in codes.values()):
+        raise InputError('法兰组合的材料编码或序号无法与原图材料表核对。')
     expected = {(row['名称'], numbers[codes[row['材料项']]]) for row in detail.materials}
     columns = {'FLAN': 'F', 'GASK': 'G', 'BOLT': 'B'}
     grouped = {columns[kind]+number for kind, number in expected if kind in columns}
@@ -383,7 +399,8 @@ def flange_material_frames(template, native, detail, model):
                     preserved.extend([path, *attached[0], *(line for _, _, strokes in ink[2] for line in strokes)])
                     break
         elif grouped:
-            seen = ''.join(word.text.upper() for word in region_words(sheet, chart, box, rotate=False))
+            words = region_words(sheet, chart, box, rotate=False)
+            seen = ''.join(word.text.upper() for word in words)
             fields = {prefix+digits.translate(str.maketrans('SOIL','5011'))
                       for prefix, digits in re.findall(r'([FGB])([0-9SOIL]+)', seen)}
             missing = grouped-fields
@@ -391,11 +408,16 @@ def flange_material_frames(template, native, detail, model):
                 serial, = missing
                 if serial.startswith('B') and 'B' in seen and trailing_serial(sheet, box, serial[1:], template.tables.font):
                     fields.add(serial)
-            if grouped <= fields:
-                captured.update(grouped)
+            if grouped == fields:
                 content = [line for line in sheet.plot.paths if all(
                     box[0] <= x <= box[2] and box[1] <= y <= box[3] for x, y in line)]
-                preserved.extend([path, *attached[0], *content])
+            else:
+                ink = flange_fields(sheet, words)
+                if not grouped <= ink.keys():
+                    continue
+                content = [line for field in sorted(grouped) for line in ink[field]]
+            captured.update(grouped)
+            preserved.extend([path, *attached[0], *content])
     if captured != grouped | remaining:
         raise InputError('原图法兰组合标注无法与本段材料完整核对。')
     return preserved

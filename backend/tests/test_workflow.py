@@ -302,7 +302,8 @@ class APITests(unittest.TestCase):
             self.assertEqual(client.get(f'/api/jobs/{job["id"]}/preview/1').headers['content-type'], 'image/svg+xml')
             from app.domain.weld_table import FIELDS
             import csv, io
-            self.assertEqual(next(csv.reader(io.StringIO(client.get(f'/api/jobs/{job["id"]}/welds.csv').content.decode('utf-8-sig')))), FIELDS)
+            exported = client.get(f'/api/jobs/{job["id"]}/welds.csv').content.decode('utf-8-sig')
+            self.assertEqual(next(csv.reader(io.StringIO(exported))), [*FIELDS, '接口类型', '相邻管线号'])
             self.assertEqual(client.post('/api/jobs', data={'mode': 'restore'}, files={'files': ('test.pcf', b'PCF')}).status_code, 400)
             rejected = client.patch(f'/api/jobs/{job["id"]}/welds/{job["welds"][0]["weld_id"]}',
                                     json={'revision': 99, 'classification': 'shop'})

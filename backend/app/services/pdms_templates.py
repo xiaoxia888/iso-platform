@@ -1,7 +1,9 @@
 """Platform-owned ISODRAFT options referenced by shared drawing profiles."""
-from base64 import b64encode, b64decode
+from base64 import b64decode
 from collections import Counter
 from hashlib import sha256
+import json
+import logging
 from pathlib import Path
 import re
 import uuid
@@ -12,6 +14,7 @@ from app.services.storage import timestamp
 
 
 KIND = 'pdms-template'
+logger = logging.getLogger(__name__)
 
 
 def source_options_path(store, project_id, digest):
@@ -51,19 +54,78 @@ def template_record(store, key):
     return record
 
 
-def template_content(record):
-    return b64decode(record['data'])
+def _template_path(root, record):
+    if not re.fullmatch(r'[0-9a-f]{32}', record['id']) or not valid_option_name(record['name']):
+        raise InputError('平台出图模板记录无效。')
+    suffix = Path(record['name']).suffix.casefold()
+    return root / 'pdms-templates' / (record['id'] + suffix)
 
 
-def template_public(record, count=0):
-    return {**{key: record[key] for key in ('id', 'name', 'size', 'created_at')},
-            'profile_count': count}
+def template_content(root, record):
+    path = _template_path(root, record)
+    if 'data' in record and not path.is_file():
+        return b64decode(record['data'])
+    try:
+        return read_option_file(path)
+    except InputError as error:
+        raise InputError(f'无法读取平台出图模板「{record["name"]}」，请重新上传同名文件。') from error
+
+
+def read_template(store, key):
+    with store.lock:
+        record = template_record(store, key)
+        return record['name'], template_content(store.root, record)
+
+
+def _replace_file(path, data):
+    staged = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(data)
+        staged.replace(path)
+    except OSError as error:
+        raise InputError('无法保存平台出图模板，请检查工作区的写入权限。') from error
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _records(database):
+    return [json.loads(row['payload']) for row in database.execute(
+        'SELECT payload FROM entities WHERE kind=?', (KIND,))]
+
+
+def migrate_template_files(store):
+    with store.lock, store.connection() as database:
+        database.execute('BEGIN IMMEDIATE')
+        for record in _records(database):
+            if 'data' not in record:
+                continue
+            path = _template_path(store.root, record)
+            if not path.is_file():
+                _replace_file(path, b64decode(record['data']))
+            del record['data']
+            record.pop('size', None)
+            store.write_entity(database, KIND, record['id'], record)
+
+
+def _profile_references(store):
+    return Counter(row.get('pdms_template_id') for row in store.entities('drawing-profile'))
+
+
+def template_public(root, record, count):
+    try:
+        size = _template_path(root, record).stat().st_size
+    except OSError:
+        size = record.get('size', 0)
+    return {**{key: record[key] for key in ('id', 'name', 'created_at')},
+            'size': size, 'profile_count': count}
 
 
 def list_templates(store):
-    references = Counter(row.get('pdms_template_id') for row in store.entities('drawing-profile'))
-    records = sorted(store.entities(KIND), key=lambda row: row['name'].casefold())
-    return [template_public(row, references[row['id']]) for row in records]
+    with store.lock:
+        references = _profile_references(store)
+        records = sorted(store.entities(KIND), key=lambda row: row['name'].casefold())
+        return [template_public(store.root, row, references[row['id']]) for row in records]
 
 
 def upload_template(store, name, data):
@@ -71,19 +133,28 @@ def upload_template(store, name, data):
         raise InputError('请选择 ISODRAFT .met 或 .imp 选项文件。')
     isolated_options(data)
     with store.lock:
-        if any(row['name'].casefold() == name.casefold() for row in store.entities(KIND)):
-            raise ConflictError('已有同名模板，请为新文件使用另一个名称。')
-        key = uuid.uuid4().hex
-        record = {'id': key, 'name': name, 'size': len(data), 'created_at': timestamp(),
-                  'data': b64encode(data).decode('ascii')}
-        return template_public(store.put_entity(KIND, key, record))
+        with store.connection() as database:
+            database.execute('BEGIN IMMEDIATE')
+            existing = next((row for row in _records(database) if row['name'].casefold() == name.casefold()), None)
+            record = existing or {'id': uuid.uuid4().hex, 'name': name, 'created_at': timestamp()}
+            key = record['id']
+            if existing is None:
+                store.write_entity(database, KIND, key, record)
+            _replace_file(_template_path(store.root, record), data)
+        return {**template_public(store.root, record, _profile_references(store)[key]),
+                'replaced': existing is not None}
 
 
 def delete_template(store, key):
     with store.lock:
-        template_record(store, key)
-        if any(row.get('pdms_template_id') == key for row in store.entities('drawing-profile')):
-            raise ConflictError('此模板已被出图配置引用，请先在配置中更换模板。')
         with store.connection() as database:
+            database.execute('BEGIN IMMEDIATE')
+            record = template_record(store, key)
+            if _profile_references(store)[key]:
+                raise ConflictError('此模板已被出图配置引用，请先在配置中更换模板。')
             database.execute('DELETE FROM entities WHERE kind=? AND id=?', (KIND, key))
+        try:
+            _template_path(store.root, record).unlink(missing_ok=True)
+        except OSError:
+            logger.warning('Unable to remove deleted PDMS template file %s', key, exc_info=True)
     return {'deleted': True}

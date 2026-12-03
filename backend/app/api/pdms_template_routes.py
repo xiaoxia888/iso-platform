@@ -24,20 +24,23 @@ def project_templates(request: Request, project: str = Query(pattern=r'^[A-Z0-9_
 
 
 @router.post('', status_code=201)
-async def upload(request: Request, file: UploadFile = File()):
+async def upload(request: Request, response: Response, file: UploadFile = File()):
     try:
         data = await file.read(MAX_OPTION_SIZE+1)
-        return await run_in_threadpool(pdms_templates.upload_template,
-                                       request.app.state.jobs.store, file.filename or '', data)
+        saved = await run_in_threadpool(pdms_templates.upload_template,
+                                        request.app.state.jobs.store, file.filename or '', data)
+        if saved['replaced']:
+            response.status_code = 200
+        return saved
     finally:
         await file.close()
 
 
 @router.get('/{key}/file')
 def download(key: str, request: Request):
-    record = pdms_templates.template_record(request.app.state.jobs.store, key)
-    return Response(pdms_templates.template_content(record), media_type='application/octet-stream',
-                    headers={'Content-Disposition': "attachment; filename*=UTF-8''"+quote(record['name'])})
+    name, data = pdms_templates.read_template(request.app.state.jobs.store, key)
+    return Response(data, media_type='application/octet-stream',
+                    headers={'Content-Disposition': "attachment; filename*=UTF-8''"+quote(name)})
 
 
 @router.delete('/{key}')

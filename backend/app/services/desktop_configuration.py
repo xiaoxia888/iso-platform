@@ -1,10 +1,13 @@
 """Export the reusable configuration in a workspace for new desktop installs."""
 import argparse
+from base64 import b64encode
 from contextlib import closing
+import json
 from pathlib import Path
 import sqlite3
 
 from app.services.materials import SEEDS, SIZES
+from app.services.pdms_templates import KIND as PDMS_TEMPLATE_KIND, template_content
 from app.services.storage import ENTITY_TABLE_SQL
 
 
@@ -33,8 +36,18 @@ def export_configuration(source: Path, destination: Path):
         raise FileExistsError(f'配置数据库已存在：{destination}')
     with closing(read_only(source)) as workspace, closing(sqlite3.connect(destination)) as target, target:
         target.execute(ENTITY_TABLE_SQL)
-        target.executemany(INSERT_ENTITY, workspace.execute(CONFIGURATION_ROWS))
+        target.executemany(INSERT_ENTITY, configuration_rows(workspace, source.parent))
         return dict(target.execute("SELECT kind, count(*) FROM entities WHERE kind <> 'meta' GROUP BY kind"))
+
+
+def configuration_rows(workspace, root):
+    for kind, key, updated, payload in workspace.execute(CONFIGURATION_ROWS):
+        if kind == PDMS_TEMPLATE_KIND:
+            record = json.loads(payload)
+            data = template_content(root, record)
+            record.update(size=len(data), data=b64encode(data).decode('ascii'))
+            payload = json.dumps(record, ensure_ascii=False)
+        yield kind, key, updated, payload
 
 
 def seed_configuration(store, source: Path):

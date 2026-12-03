@@ -50,7 +50,8 @@ def append_engine_messages(directory, password, *files):
 def batch_environment(scratch):
     environment = os.environ.copy()
     environment.pop('AVEVA_NOCONSOLE', None)
-    environment.update(pdmsuser=str(scratch)+'\\', pdmswk=str(scratch)+'\\')
+    directory = str(scratch)
+    environment.update(PDMSUSER=directory+'\\', PDMSWK=directory+'\\', TEMP=directory, TMP=directory)
     return environment
 
 

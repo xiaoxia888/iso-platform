@@ -36,7 +36,7 @@ def flange_points(plot, plates, hits, symbols, direction, *, hit_radius=2.5):
                 yield point
 
 
-def weld_necks(plot):
+def weld_necks(plot, *, capture_paths=False):
     """Read the two taper edges and the narrow face of a weld-neck flange."""
     for path in plot.paths:
         if len(path) != 4 or path[0] == path[-1]:
@@ -50,7 +50,7 @@ def weld_necks(plot):
         base_axis = unit(subtract(path[3], path[0]))
         tip_axis = unit(subtract(path[2], path[1]))
         if abs(cross(base_axis, tip_axis)) <= .15 and abs(cross(axis, base_axis)) >= .65:
-            yield base, tip, axis
+            yield (base, tip, axis, path) if capture_paths else (base, tip, axis)
 
 
 def weld_neck_marks(plot, tip, direction, symbols):

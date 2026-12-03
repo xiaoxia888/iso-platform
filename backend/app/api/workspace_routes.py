@@ -12,11 +12,11 @@ from pydantic import BaseModel, Field
 from app.domain.models import InputError
 from app.api.cut_table_routes import cut_table_download
 from app.api.material_table_routes import material_table_download
-from app.rendering.export import weld_workbook, write_weld_csv
-from app.rendering.workbook import XLSX_MEDIA_TYPE
+from app.api.report_tables import csv_download
+from app.rendering.export import write_weld_csv
 from app.services.jobs import require_idle
 from app.services.workspace_scope import Scope, selected_ids, scope_page, project_health
-from app.services.error_workbook import material_rows, workbook_bytes, COLUMNS
+from app.services.material_errors import COLUMNS, material_csv_rows, material_rows
 from app.services.components.tables import write_table
 from app.services.task_exports import export_task
 from app.services.fabrication_delivery import export_fabrication_details
@@ -41,7 +41,7 @@ class Action(BaseModel):
 
 class Export(BaseModel):
     scope: Scope
-    kind: Literal['welds','welds-xlsx','materials','materials-xlsx','cuts','cuts-xlsx','valve','flange','support','material-errors','drawings','fabrication-details']
+    kind: Literal['welds','materials','cuts','cuts-xlsx','valve','flange','support','material-errors','drawings','fabrication-details']
     operation_id: str|None=None
 
 
@@ -169,20 +169,14 @@ def export(payload:Export,request:Request):
             if operation['project_id']!=payload.scope.project_id or operation['action']!='segment':raise InputError('当前操作没有对应的分段材质清单。')
             ids=[r['job_id'] for r in operation['rows'] if r['status']=='failed']
             jobs=selected_jobs(service,Scope(project_id=payload.scope.project_id,kind='pipelines',job_ids=ids),materials_only=True) if ids else []
-            return Response(workbook_bytes(material_rows(jobs)),media_type=XLSX_MEDIA_TYPE,
-                            headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote('材质错误清单.xlsx')})
-        jobs=selected_jobs(service,payload.scope,materials_only=payload.kind=='material-errors')
-        if not jobs:raise InputError('当前范围没有管线。')
-        if payload.kind!='material-errors':
-            for job in jobs:require_idle(job)
+        else:
+            jobs=selected_jobs(service,payload.scope,materials_only=payload.kind=='material-errors')
+            if not jobs:raise InputError('当前范围没有管线。')
         if payload.kind=='material-errors':
-            return Response(workbook_bytes(material_rows(jobs)),media_type=XLSX_MEDIA_TYPE,
-                            headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote('材质错误清单.xlsx')})
-        if payload.kind=='welds-xlsx':
-            return Response(weld_workbook(jobs), media_type=XLSX_MEDIA_TYPE,
-                            headers={'Content-Disposition': "attachment; filename*=UTF-8''" + quote('焊口表.xlsx')})
-        if payload.kind in {'materials', 'materials-xlsx'}:
-            return material_table_download(service, jobs, 'summary', 'xlsx' if payload.kind == 'materials-xlsx' else 'csv')
+            return csv_download('材质错误清单', COLUMNS, material_csv_rows(jobs))
+        for job in jobs:require_idle(job)
+        if payload.kind=='materials':
+            return material_table_download(service, jobs, 'summary')
         if payload.kind in {'cuts', 'cuts-xlsx'}:
             return cut_table_download(service, jobs, 'xlsx' if payload.kind == 'cuts-xlsx' else 'csv')
         if payload.kind=='drawings':
@@ -195,7 +189,9 @@ def export(payload:Export,request:Request):
         if payload.kind=='welds':
             write_weld_csv(output, jobs)
         else:
-            write_table(output,payload.kind,[r for j in jobs for r in j.get('component_objects',[]) if r['object_type']==payload.kind and r.get('enabled')],round_trip=True)
+            rows = (row for job in jobs for row in job.get('component_objects', [])
+                    if row['object_type'] == payload.kind)
+            write_table(output, payload.kind, rows, round_trip=True)
         filename={'welds':'焊口表','valve':'阀门表','flange':'法兰表','support':'支架表'}[payload.kind]+'.csv'
         return Response(output.getvalue().encode('utf-8-sig'),media_type='text/csv; charset=utf-8',
                         headers={'Content-Disposition':"attachment; filename*=UTF-8''"+quote(filename)})

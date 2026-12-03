@@ -52,7 +52,7 @@ from app.services.job_execution import restore_job, render_job
 from app.services.prefabrication import classify_job,classify_jobs,public_report,refresh_segments
 from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
-from app.services.pdms_templates import is_synced_idf, synchronized_settings
+from app.services.pdms_templates import is_synced_idf, migrate_template_files, synchronized_settings
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
 ANALYSIS_VERSION = 'idf-connection-v16'
@@ -140,6 +140,7 @@ class Jobs:
             return
         if initial_configuration is not None:
             seed_configuration(self.store, initial_configuration)
+        migrate_template_files(self.store)
         self.settings = Settings(self.store.root)
         self.projects = Projects(self.store)
         self.profiles = self.projects.profiles

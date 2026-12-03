@@ -1,11 +1,15 @@
 """Distinguish verified native warnings from errors; unknown reports fail closed."""
+from itertools import pairwise
 import re
 
 from app.domain.models import InputError
+from app.parsers.idf import parse_idf
 
 SEVERE = re.compile(r'35:10(?:19|20)|doubleback pipe|ERROR\s+\d+\s+severity\s+[2-9]|Run terminated|User defined fitting error', re.I)
 PLACEMENT_ERROR = re.compile(r'\(35:(1057|1099)\)\s+ERROR\b', re.I)
-PLACEMENT_REASONS = {'1057':'支架定位失败（35:1057）', '1099':'图纸注释定位失败（35:1099）'}
+PLACEMENT_REASONS = {'1057': 'PDMS 支架定位失败（35:1057）', '1099': 'PDMS 图纸注释定位失败（35:1099）'}
+COMMENT_ERROR_POINT = re.compile(r'\(35:1099\)[ \t]+ERROR\b[^\r\n]*(?:[ \t]*[\r\n])+[ \t]*'
+                                 r'-\s*Comment record co-ords are[ \t]+([+-]?\d+)[ \t]+([+-]?\d+)[ \t]+([+-]?\d+)(?=\s|$)', re.I)
 BALLOON = re.compile(r'\(35:1055\)\s+WARNING\s*-\s*Instrument name exceeds Balloon size\.?', re.I)
 FITTING_SHAPE = re.compile(r'\(35:1004\)\s+WARNING\s*-\s*Fitting shape not found\.?', re.I)
 FITTING_KEY = re.compile(r'-\s*Record id\s*=\s*\d+\s+Key\s*=\s*"([^"\r\n]+)"', re.I)
@@ -49,7 +53,33 @@ def pdms_error(message, log):
     return InputError(message)
 
 
-def native_diagnostics(log):
+def platform_locator_failure(log, comment_error_count, source_idf, transfer):
+    if not comment_error_count or source_idf is None or transfer is None:
+        return False
+    reported = COMMENT_ERROR_POINT.findall(log)
+    if len(reported) != comment_error_count:
+        return False
+    try:
+        source = parse_idf(source_idf)
+        working = parse_idf(transfer.read_bytes())
+    except (InputError, OSError):
+        return False
+    if source.origin_mm != working.origin_mm:
+        return False
+    original_points = {record.start for record in source.records if record.code == 149}
+    locator_points = {anchor.start for anchor, note in pairwise(working.records)
+                      if anchor.code == 149 and note.code == -73 and note.text.strip().startswith('##=')}
+
+    # ISODRAFT reports these relative comment coordinates in whole millimetres.
+    def contains(points, reported_point):
+        return any(all(abs(actual - reported) <= .5 for actual, reported in zip(point, reported_point))
+                   for point in points)
+
+    return all(contains(locator_points, point) and not contains(original_points, point)
+               for point in {tuple(map(int, coordinate)) for coordinate in reported})
+
+
+def native_diagnostics(log, *, source_idf=None, transfer=None):
     failure = 'PDMS 出图校验未通过。'
     if SEVERE.search(log):
         geometry = []
@@ -60,10 +90,12 @@ def native_diagnostics(log):
         if geometry:
             raise pdms_error(f'PDMS 报告{"、".join(geometry)}。', log)
         raise pdms_error(failure, log)
-    placement = sorted(set(PLACEMENT_ERROR.findall(log)))
+    placement = PLACEMENT_ERROR.findall(log)
     if placement:
-        reasons = '、'.join(PLACEMENT_REASONS[code] for code in placement)
-        raise pdms_error(f'PDMS {reasons}。', log)
+        reasons = PLACEMENT_REASONS.copy()
+        if platform_locator_failure(log, placement.count('1099'), source_idf, transfer):
+            reasons['1099'] = '平台定位标记放置失败（35:1099）'
+        raise pdms_error('、'.join(reasons[code] for code in sorted(set(placement))) + '。', log)
     lines = [line.strip() for line in log.splitlines()]
     shape_keys = set()
     inferred_tap_direction = False

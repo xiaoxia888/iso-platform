@@ -161,7 +161,7 @@ def restore_idf(data, pipeline, settings, password, directory, progress=lambda *
     text = append_engine_messages(directory, password, *message_files)
     if exit_code or 'Plotted' not in text or pipeline not in text:
         raise pdms_error(transfer_failure_message(data, text), text)
-    warnings = native_diagnostics(text)
+    warnings = native_diagnostics(text, source_idf=data, transfer=transfer)
     if preserve_native and re.search(r'ERROR opening underlay plotfile|The underlay option has been switched off', text, re.I):
         raise pdms_error('原项目图框底图不可用，未生成图纸。', text)
     normalize_pdf_pages(directory)

@@ -1,7 +1,5 @@
-"""One small, formula-free Excel workbook for material maintenance."""
+"""Group material issues for the workbench and its CSV export."""
 from collections import OrderedDict
-
-from app.rendering.workbook import table_workbook
 
 COLUMNS=['管线号','材料代码','材料描述','错误原因','候选材质','受影响元件数']
 
@@ -16,5 +14,10 @@ def material_rows(jobs):
     return list(grouped.values())
 
 
-def workbook_bytes(rows):
-    return table_workbook('材质错误清单', COLUMNS, [32, 22, 70, 30, 32, 18], rows)
+def material_csv_rows(jobs):
+    for row in material_rows(jobs):
+        # Keep formula-like IDF text literal when the CSV opens in a spreadsheet.
+        yield [
+            "'" + value if isinstance(value, str) and value.lstrip().startswith(('=', '+', '-', '@')) else value
+            for value in row
+        ]

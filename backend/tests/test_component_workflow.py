@@ -1,3 +1,5 @@
+import csv
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -7,17 +9,55 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.domain.models import Hit,Plot,Sheet
 from app.parsers.idf import parse_idf
+from app.services.components.editing import renumber_objects
+from app.services.components.tables import NUMBER_COLUMNS
 from tests.test_component_numbering import joint_source
 from tests.fixtures import plt
 
 OPTIONS={kind:{'prefix':prefix,'start':1} for kind,prefix in [('valve','V'),('flange','FL'),('support','SP')]}
 
 def number_all(jobs,key):
-    from app.services.components.editing import renumber_objects
     for kind in OPTIONS:renumber_objects(jobs,key,jobs.store.get(key)['revision'],kind)
 
 
 class ComponentWorkflowTests(TestCase):
+    def test_component_exports_include_unnumbered_objects_and_keep_disabled_numbers(self):
+        with TemporaryDirectory() as temp, TestClient(create_app(Path(temp), start_worker=False)) as client:
+            response = client.post('/api/tasks', data={'mode': 'restore'}, files={
+                'files': ('TEST.idf', joint_source()),
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+            task = response.json()
+            jobs = client.app.state.jobs
+            key = task['pipelines'][0]['id']
+            scope = {'project_id': task['project_id'], 'kind': 'pipelines', 'job_ids': [key]}
+
+            for has_numbers in (False, True):
+                if has_numbers:
+                    number_all(jobs, key)
+                    for kind in NUMBER_COLUMNS:
+                        renumber_objects(jobs, key, jobs.store.get(key)['revision'], kind, enabled=False)
+                job = jobs.store.get(key)
+                for kind, column in NUMBER_COLUMNS.items():
+                    with self.subTest(kind=kind, has_numbers=has_numbers):
+                        stored = [row for row in job['component_objects'] if row['object_type'] == kind]
+                        self.assertTrue(stored)
+                        self.assertTrue(all(not row['enabled'] for row in stored))
+                        self.assertTrue(all(bool(row['number']) == has_numbers for row in stored))
+                        exported = [
+                            client.post('/api/workspace/export', json={'scope': scope, 'kind': kind}),
+                            client.get(f'/api/jobs/{key}/components/{kind}.csv'),
+                            client.get(f'/api/tasks/{task["id"]}/components/{kind}.csv'),
+                        ]
+                        for result in exported:
+                            self.assertEqual(result.status_code, 200, result.text)
+                            rows = list(csv.DictReader(io.StringIO(result.content.decode('utf-8-sig'))))
+                            self.assertEqual([row[column] for row in rows], [row['number'] for row in stored])
+                            self.assertEqual([row['材料代码'] for row in rows],
+                                             [row['cells']['材料代码'] for row in stored])
+                        scope_rows = list(csv.DictReader(io.StringIO(exported[0].content.decode('utf-8-sig'))))
+                        self.assertEqual([row['匹配标识'] for row in scope_rows], [row['object_id'] for row in stored])
+
     def test_native_component_locator_protocol_preserves_geometry_and_maps_all_targets(self):
         from app.engines.pdms import prepare_transfer
         with TemporaryDirectory() as temp:

@@ -1,3 +1,5 @@
+import csv
+from io import StringIO
 import json
 import math
 from itertools import combinations
@@ -19,10 +21,14 @@ from app.rendering.leaders import leaders_conflict
 from app.rendering.native_numbers import Glyph, NumericStyle
 from app.rendering.plt_pdf import PT, draw_plt_base
 from app.services.jobs import Jobs
+from app.services.fabrication_delivery import export_fabrication_details
+from app.services.fabrication_native_tables import quantity_ink
 from app.services.paired_cut_dimensions import PaperAxis, mark_net_length
 from app.services.paired_cut_glyphs import cut_weld_paths, original_butt_marks
+from app.services.paired_cut_table import Word
 from app.services.plot_symbols import native_weld_symbols
 from tests.fixtures import geometry, idf, segment, text
+from tests.test_fabrication_details import worksheet
 
 
 EXAMPLE = next(Path(__file__).resolve().parents[3].glob(
@@ -70,6 +76,16 @@ def page_files(number, paths, inscriptions, hit=b'', after_inscriptions=()):
 
 
 class PairedCutDrawingTests(unittest.TestCase):
+    def test_material_quantity_reads_a_missed_decimal_from_the_source_plot(self):
+        paths = [[(10., 10.), (10.8, 10.), (10.8, 12.), (10., 12.), (10., 10.)],
+                 [(11.2, 10.), (11.2, 10.2)],
+                 [(11.7, 12.), (12.5, 12.), (11.7, 11.), (12.5, 10.), (11.8, 10.)],
+                 [(12.9, 10.), (12.9, 12.), (13.3, 11.4), (13.7, 12.), (13.7, 10.)]]
+        sheet = Sheet(1, 'source', Plot(297., 210., paths, [line for path in paths
+                                                           for line in zip(path, path[1:])], 0), [])
+        text, _, _, _ = quantity_ink(sheet, Word('85M', (9.9, 9.9, 13.8, 12.1)))
+        self.assertEqual(text, '8.5M')
+
     def test_short_cut_gets_a_separate_length_by_the_pipe(self):
         axis = PaperAxis((20., 40.), (50., 40.))
         installation_rail = ((20., 48.), (50., 48.))
@@ -206,6 +222,79 @@ class PairedCutDrawingTests(unittest.TestCase):
 
 @unittest.skipUnless(EXAMPLE, 'Local original PLT/HIT example is unavailable')
 class OriginalCutDrawingTests(unittest.TestCase):
+    def test_cross_page_cut_table_retries_a_missing_source_row_before_binding(self):
+        stem = '100-C-12'
+        folder = EXAMPLE.parents[2] / '例子1'
+        source = folder / (stem + '.idf')
+        if not source.is_file():
+            self.skipTest('Local original multi-page PLT/HIT example is unavailable')
+        uploads = [(source.name, source.read_bytes())]
+        for page in (1, 2):
+            for extension in ('.plt', '.hit'):
+                name = f'{stem}_Sht_{page}{extension}'
+                uploads.append((name, (folder / name).read_bytes()))
+        with TemporaryDirectory() as directory:
+            service = Jobs(Path(directory), start_worker=False)
+            key = service.create('paired', uploads, rules=WeldRules(
+                stock_by_dn={'threshold_dn': 50, 'small_length_m': 1.5, 'large_length_m': 1.5},
+            ))['id']
+            segment(service, key)
+            service.number_welds_batch([key])
+            service.execute(key, 'draw')
+            job = service.store.get(key)
+            self.assertTrue(job['result']['pipe_cuts'].get('verified_table'), job['warnings'])
+            self.assertEqual(len(job['pages']), 2)
+            audit = json.loads(service.artifact(key, 'pipe-cuts.json').read_text(encoding='utf-8'))
+            self.assertIn(1243, [piece['length_mm'] for piece in audit['drawing_pieces']])
+
+    def test_paired_spool_keeps_original_frame_and_exports_verified_takeoff_without_pdms(self):
+        stem = '100-DI-24403-202'
+        source_plot = EXAMPLE.read_bytes()
+        uploads = [(stem + '.idf', (EXAMPLE.parent / (stem + '.idf')).read_bytes()),
+                   ('drawing001.plt', source_plot),
+                   ('drawing001.hit', (EXAMPLE.parent / (stem + '_Sht_1.hit')).read_bytes())]
+        with TemporaryDirectory() as directory:
+            service = Jobs(Path(directory), start_worker=False)
+            self.addCleanup(service.close)
+            key = service.create('paired', uploads, rules=WeldRules(
+                stock_by_dn={'threshold_dn': 50, 'small_length_m': 5, 'large_length_m': 5},
+            ))['id']
+            segment(service, key)
+            service.classify_batch([key])
+            service.number_welds_batch([key])
+            with patch('app.services.fabrication_delivery.restore_idf',
+                       side_effect=AssertionError('PLT spool must use original drawing')):
+                service.execute(key, 'draw')
+                job = service.store.get(key)
+                package, failed = export_fabrication_details(service, [job])
+            with package, zipfile.ZipFile(package) as archive:
+                index = worksheet(archive.read('管段索引.xlsx'))
+                self.assertEqual(failed, 0, index)
+                self.assertEqual([row['管段号'] for row in index], list('ABCDEFG'))
+                spool = next(row for row in index if row['管段号'] == 'A')
+                self.assertEqual(spool['文件'], f'{stem}/A.pdf', spool)
+                cuts = worksheet(archive.read(f'{stem}/切管表.xlsx'))
+                self.assertEqual({row['件号']: int(row['切割长度(mm)']) for row in cuts
+                                  if row['管段号'] == 'A'}, {'<1>': 5000, '<11>': 677, '<12>': 5000})
+                materials = csv.DictReader(StringIO(archive.read(f'{stem}/材料表.csv').decode('utf-8-sig')))
+                takeoff = {}
+                for row in materials:
+                    if row['管段号'] == 'A':
+                        code = row['材料编码']
+                        takeoff[code] = takeoff.get(code, 0) + float(row['数量'])
+                self.assertAlmostEqual(takeoff['I30711772'], 10.677)
+                self.assertEqual(takeoff['I85584515'], 1)
+                self.assertEqual(len(takeoff), 2)
+                with pymupdf.open(stream=archive.read(spool['文件'])) as document:
+                    page, = document
+                    plot = parse_plt(source_plot)
+                    self.assertAlmostEqual(page.rect.width / PT, plot.width_mm, places=3)
+                    self.assertAlmostEqual(page.rect.height / PT, plot.height_mm, places=3)
+                    text = set(page.get_text().splitlines())
+                    self.assertIn('预制管段 A', text)
+                    numbers = (spool['现场焊口'] + ' / ' + spool['预制焊口']).split(' / ')
+                    self.assertTrue(set(filter(None, numbers)) <= text)
+
     def test_original_pages_deliver_matching_derived_idf_plt_hit_and_cut_dimensions(self):
         stem = '100-DI-24403-202'
         source_idf = (EXAMPLE.parent / (stem + '.idf')).read_bytes()

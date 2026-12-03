@@ -1,11 +1,9 @@
 import csv
 import io
 import tempfile
-import zipfile
 from collections import Counter
 from pathlib import Path
 from unittest import TestCase
-from xml.etree import ElementTree as ET
 from fastapi.testclient import TestClient
 from app.main import create_app
 from app.services.projects import ProjectInput
@@ -63,7 +61,7 @@ class WorkspaceScopeTests(TestCase):
         self.assertEqual([r['id'] for r in value['items']],[a['id']])
         self.assertNotIn(other['id'],value['job_ids'])
 
-    def test_excel_weld_export_marks_only_cross_line_supplements(self):
+    def test_csv_weld_export_marks_only_cross_line_supplements(self):
         source_a, source_b = connected_idfs()
         a = self.pipe('A', data=source_a)
         b = self.pipe('B', data=source_b)
@@ -74,36 +72,26 @@ class WorkspaceScopeTests(TestCase):
         job_ids = [job['id'] for job in (a, b, original, peer_job)]
         self.service.number_welds_batch(job_ids)
         scope = Scope(project_id='default', kind='pipelines', job_ids=job_ids).model_dump()
-        response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds-xlsx'})
-        self.assertEqual(response.status_code, 200, response.text if not response.is_success else '')
-        self.assertTrue(response.headers['content-type'].endswith('spreadsheetml.sheet'))
-        ns = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-        with zipfile.ZipFile(io.BytesIO(response.content)) as workbook:
-            sheet = ET.fromstring(workbook.read('xl/worksheets/sheet1.xml'))
-            styles = ET.fromstring(workbook.read('xl/styles.xml'))
-        rows = [list(row) for row in sheet.findall('s:sheetData/s:row', ns)]
-
-        def values(row):
-            return [''.join(cell.itertext()) for cell in row]
-
-        fields = values(rows[0])
-        interface, peer = (fields.index(name) for name in ('接口类型', '相邻管线号'))
-        supplement, = [row for row in rows[1:] if values(row)[interface] == '跨线补焊']
-        cells = values(supplement)
-        self.assertEqual(cells[peer], 'B')
-        self.assertEqual(cells[fields.index('焊接材料1')], 'P-CS')
-        self.assertEqual(cells[fields.index('焊接材料2')], '')
-        self.assertEqual({cell.get('s') for cell in supplement}, {'2'})
-        reused, = [row for row in rows[1:] if values(row)[peer] == 'B' and not values(row)[interface]]
-        self.assertEqual({cell.get('s') for cell in reused}, {'0'})
-        self.assertTrue(all({cell.get('s') for cell in row} == {'0'} for row in rows[1:] if row is not supplement))
+        response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.headers['content-type'].startswith('text/csv'))
+        rows = list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
+        supplement, = [row for row in rows if row['接口类型']]
+        self.assertEqual(supplement['接口类型'], '跨线补焊')
+        self.assertEqual(supplement['相邻管线号'], 'B')
+        self.assertEqual(supplement['焊接材料1'], 'P-CS')
+        self.assertEqual(supplement['焊接材料2'], '')
+        reused, = [row for row in rows if row['相邻管线号'] == 'B' and not row['接口类型']]
+        self.assertEqual(reused['管线号'], 'A')
         for job, expected in ((a, True), (original, False)):
             detail = self.client.get(f'/api/jobs/{job["id"]}').json()
             linked, = [row for row in detail['welds'] if row.get('other_pipeline') == 'B']
             self.assertIs(linked['cross_line_supplement'], expected)
-        self.assertEqual(styles.find('s:fills/s:fill/s:patternFill/s:fgColor', ns).get('rgb'), 'FFEAF3FF')
-        self.assertEqual(sheet.find('s:autoFilter', ns).get('ref'), f'A1:AB{len(rows)}')
-        self.assertEqual(self.client.get(f'/api/jobs/{a["id"]}/welds.xlsx').status_code, 200)
+        single = self.client.get(f'/api/jobs/{a["id"]}/welds.csv')
+        self.assertEqual(single.status_code, 200, single.text)
+        self.assertIn(supplement, csv.DictReader(io.StringIO(single.content.decode('utf-8-sig'))))
+        self.assertEqual(self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds-xlsx'}).status_code, 422)
+        self.assertEqual(self.client.get(f'/api/jobs/{a["id"]}/welds.xlsx').status_code, 404)
 
     def test_shared_explicit_interface_is_counted_once_with_both_numbered_sources(self):
         from app.services.profiles import DrawingProfileInput
@@ -138,16 +126,6 @@ class WorkspaceScopeTests(TestCase):
         shared, = [row for row in rows if row['焊点位置'] == '0.00,0.00,0.00']
         self.assertEqual((shared['管线号'], shared['焊点编号']), ('A', 'HAND-1'))
         self.assertEqual(len(rows), expected_count)
-        response = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'welds-xlsx'})
-        self.assertEqual(response.status_code, 200)
-        with zipfile.ZipFile(io.BytesIO(response.content)) as workbook:
-            sheet = ET.fromstring(workbook.read('xl/worksheets/sheet1.xml'))
-        table = [[''.join(cell.itertext()) for cell in row] for row in sheet.findall('{*}sheetData/{*}row')]
-        fields, *data = table
-        self.assertEqual(len(data), expected_count)
-        self.assertEqual([row[fields.index('焊点编号')] for row in data if row[-1] == '0.00,0.00,0.00'], ['HAND-1'])
-        for field in ('数量1', '数量2'):
-            self.assertEqual([row[fields.index(field)] for row in data], [row[field] for row in rows])
         aggregate = export_task(self.service.store.root, self.tasks.record(task['id']), stored)
         self.assertEqual((Path(aggregate['artifact_dir']) / 'welds.csv').read_bytes(), csv_bytes)
 
@@ -209,6 +187,8 @@ class WorkspaceScopeTests(TestCase):
             exported=self.client.post('/api/workspace/export',json={'scope':scope,'kind':'material-errors'})
         self.assertEqual(exported.status_code,200)
         self.assertEqual(response.status_code,200,response.text);self.assertEqual(response.json()['filtered'],1)
+        exported_row, = list(csv.DictReader(io.StringIO(exported.content.decode('utf-8-sig'))))
+        self.assertEqual((exported_row['管线号'], exported_row['材料代码']), ('UNKNOWN', 'P-ZZ'))
         material=self.service.materials.save(MaterialInput(name='ZZ',group='CS'))
         segment_job(self.service,job,self.service.materials.resolver());self.service.store.save(job)
         self.assertEqual(job['segmentation']['status'],'completed')
@@ -233,23 +213,13 @@ class WorkspaceScopeTests(TestCase):
         manual=next(r for r in job['welds'] if r['weld_id']==row['weld_id'])
         self.assertEqual(manual['number'],'MANUAL-77');self.assertEqual(manual['classification'],'field')
 
-    def test_progress_reports_success_and_failure_and_workbook_has_only_one_sheet(self):
+    def test_import_progress_reports_success_and_failure(self):
         progress=self.client.post('/api/task-imports/progress',json={'project_id':'default'}).json()
         result=self.client.post('/api/tasks',data={'mode':'restore','allow_partial':'true','progress_id':progress['id']},
                                 files=[('files',('A.IDF',idf())),('files',('BAD.idf',b'bad'))])
         self.assertEqual(result.status_code,201,result.text)
         final=self.client.get('/api/task-imports/progress/'+progress['id']).json()
         self.assertEqual((final['status'],final['done'],final['total'],final['success'],final['failed']),('completed',2,2,1,1))
-        from app.services.error_workbook import workbook_bytes
-        import zipfile
-        from xml.etree import ElementTree as ET
-        data=workbook_bytes([['LINE-1','=CODE','材料 A105','未识别','',2]])
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            workbook=ET.fromstring(archive.read('xl/workbook.xml'))
-            self.assertEqual(len(workbook.findall('.//{*}sheet')),1)
-            sheet=ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
-            self.assertEqual(len(sheet.findall('.//{*}row')),2)
-            self.assertFalse(sheet.findall('.//{*}f'))
 
     def test_scope_filters_are_paged_and_a_material_error_does_not_abort_other_pipelines(self):
         a=self.pipe('GOOD',data=idf(length=25000).replace(b'TEST',b'GOOD'))

@@ -37,10 +37,11 @@ export function PdmsTemplateDialog({ onClose }: { onClose: () => void }) {
     setBusy(true)
     try {
       const saved = await api.uploadPdmsTemplate(file)
-      setTemplates(current => [...(current || []), saved].sort((left, right) => left.name.localeCompare(right.name)))
+      setTemplates(current => [...(current || []).filter(template => template.id !== saved.id), saved]
+        .sort((left, right) => left.name.localeCompare(right.name)))
       setFile(null)
       form.reset()
-      toast.success('出图模板已上传。')
+      toast.success(saved.replaced ? '同名出图模板已覆盖。' : '出图模板已上传。')
     } catch (error) { setError((error as Error).message) }
     finally { setBusy(false) }
   }
@@ -61,7 +62,7 @@ export function PdmsTemplateDialog({ onClose }: { onClose: () => void }) {
     <DialogContent className="w-[min(600px,calc(100vw-32px))] max-h-[calc(100dvh-32px)] overflow-auto">
       <DialogHeader>
         <DialogTitle>PDMS 出图模板管理</DialogTitle>
-        <DialogDescription>上传 ISODRAFT 选项文件，在出图配置中设为同步默认模板。</DialogDescription>
+        <DialogDescription>上传 ISODRAFT 选项文件作为同步默认模板。同名文件会覆盖原模板，已有出图配置继续引用该模板。</DialogDescription>
       </DialogHeader>
       <form onSubmit={upload} className="grid gap-2">
         <Field>

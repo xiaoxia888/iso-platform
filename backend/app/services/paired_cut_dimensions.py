@@ -186,11 +186,15 @@ def mark_piece(sheet, patch, axis, span, name, dimension_level, font, tag, *, re
     raise InputError(f'原图附近没有放置直管件号 {name} 的空间。')
 
 
+def net_length_style(font):
+    return NumericStyle({**font.glyphs, 'L': Glyph(.56, (((0., 1.), (0., 0.), (.56, 0.)),)),
+                         '=': Glyph(.61, (((0., .33), (.61, .33)), ((0., .65), (.61, .65))))},
+                        font.height, font.spacing)
+
+
 def mark_cut_lengths(sheet, patch, axis, boundaries, names, lengths, font, tag, *, selected=None, dimension_level=0.):
     """Add fabrication lengths while preserving the original installation dimensions."""
-    style = NumericStyle({**font.glyphs, 'L': Glyph(.56, (((0., 1.), (0., 0.), (.56, 0.)),)),
-                          '=': Glyph(.61, (((0., .33), (.61, .33)), ((0., .65), (.61, .65))))},
-                         font.height, font.spacing)
+    style = net_length_style(font)
     spans = list(pairwise(boundaries))
     chosen = list(range(len(spans))) if selected is None else sorted(selected)
     short_first = sorted(chosen, key=lambda i: spans[i][1]-spans[i][0])

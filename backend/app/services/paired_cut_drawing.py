@@ -22,7 +22,7 @@ from app.services.native_coordinate_anchors import labelled_pipe_controls
 from app.services.paired_cut_dimensions import PaperAxis, mark_cut_lengths, source_dimension
 from app.services.native_port_geometry import unit
 from app.services.paired_cut_glyphs import (bounds, corners, cut_weld_paths, matching_piece_tag, native_tag_words,
-                                           original_butt_marks, original_shop_weld)
+                                           original_butt_marks, original_weld_legend)
 from app.services.paired_cut_table import draw_cut_table, erase_word, read_cut_rows, rectangle, same_table_slot
 from app.services.stock_clearance import counted_tube
 from app.services.split_locating import run_anchors
@@ -32,6 +32,10 @@ from app.services.weld_details import physical_tubes
 OLD_PAIRED_CUT_WARNING = 'PLT 配套路线保留原始底图；分段焊口仅以引线和编号标注，原始 PLT／HIT 不变。'
 CUT_REVIEW_PREFIX = '原图切管尺寸和切管表待复核。'
 AUXILIARY_TABLE_WARNING = '原图切管表中的支架辅助折返已移除，原图安装尺寸需按模型复核。'
+
+
+class SourceCutRowError(InputError):
+    """The source table needs a more focused read before it can be matched."""
 
 
 def interior(point, ends):
@@ -259,11 +263,13 @@ def matching_cut_row(sheets, runs, cache, styles, page_words, length, bore, trac
     if candidates and (len(candidates) == 1 or candidates[0][0] < candidates[1][0]):
         return candidates[0][1:]
     page = runs[0].sheet.number
-    if len(errors) == 1 and not candidates:
-        raise errors[0]
+    if candidates:
+        raise InputError(f'第 {page} 页 DN {bore:g}、净长 {length:.0f} mm 对应多个原切管表行。')
+    if len(errors) == 1:
+        raise SourceCutRowError(str(errors[0])) from errors[0]
     if all(isinstance(rows, InputError) for rows in cache.values()):
-        raise InputError(f'第 {page} 页切管表无法核对。{cache[page]}')
-    raise InputError(f'第 {page} 页无法唯一对应 DN {bore:g}、净长 {length:.0f} mm 的原切管表行。')
+        raise SourceCutRowError(f'第 {page} 页切管表无法核对。{cache[page]}')
+    raise SourceCutRowError(f'第 {page} 页无法唯一对应 DN {bore:g}、净长 {length:.0f} mm 的原切管表行。')
 
 
 def traced_stock_length(model, tubes, original):
@@ -379,6 +385,15 @@ def bind_unchanged_rows(inventory, source, replaced):
 
 def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
     """Return updated sheets, native file bytes, and the pieces used on the drawing."""
+    try:
+        return edit_paired_cut_sheets(model, sheets, welds, cuts, bundle, retry_columns=False)
+    except SourceCutRowError:
+        # Read the piece, length and bore columns separately before giving up
+        # on a cut whose original row disappeared in the full-sheet OCR.
+        return edit_paired_cut_sheets(model, sheets, welds, cuts, bundle, retry_columns=True)
+
+
+def edit_paired_cut_sheets(model, sheets, welds, cuts, bundle, *, retry_columns):
     by_page = {sheet.number: sheet for sheet in sheets}
     by_stem = {(path.stem.casefold(), path.suffix.casefold()): path for path in Path(bundle).iterdir()
                if path.is_file()}
@@ -401,7 +416,8 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
     largest = original_count
     for sheet in sheets:
         try:
-            native_rows = read_cut_rows(sheet, page_words[sheet.number], inch_hint=model.bore_unit == 'inch-sixteenths')
+            native_rows = read_cut_rows(sheet, page_words[sheet.number], inch_hint=model.bore_unit == 'inch-sixteenths',
+                                        retry_columns=retry_columns)
             table_cache[sheet.number] = native_rows
             largest = max(largest, *(int(row.number.split('.')[0]) for row in native_rows))
         except InputError as error:
@@ -505,9 +521,13 @@ def build_paired_cut_edits(model, sheets, welds, cuts, bundle):
             if page not in butt_marks:
                 sources = [loc[1] for row in original_welds if row['kind'] == 'bw'
                            and (loc := paper_location(row)) and loc[0] == page]
-                butt_marks[page] = (original_butt_marks(sheet, sources), original_shop_weld(sheet, page_words[page]))
+                legends = {kind: original_weld_legend(sheet, page_words[page], kind) for kind in ('shop', 'field')}
+                butt_marks[page] = (original_butt_marks(sheet, sources), legends)
             for row, point in run.cuts:
-                patch.added.extend(cut_weld_paths(sheet, axis, point, *butt_marks[page]))
+                marks, legends = butt_marks[page]
+                kind = row.get('classification')
+                patch.added.extend(cut_weld_paths(sheet, axis, point, marks, legends.get(kind, legends['shop']),
+                                                  prefer_legend=kind == 'field'))
                 hit_additions[page].append((row['weld_id'], point))
 
     published = [*(row for _, _, row in unchanged), *additions] if unchanged is not None else []

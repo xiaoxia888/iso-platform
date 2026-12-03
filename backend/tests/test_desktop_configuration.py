@@ -63,7 +63,7 @@ class DesktopConfigurationTests(TestCase):
             self.assertNotIn('last-catalogue-sync', metadata)
 
         # A previous attempt may already have created the empty SQLite schema.
-        installed = Store(self.root / 'installed')
+        installed = Store(self.root / '中文工作区')
         result = Jobs(installed.root, start_worker=False, initial_configuration=self.seed)
         self.addCleanup(result.close)
         self.assertEqual([project['id'] for project in result.projects.list()], ['default'])
@@ -72,7 +72,10 @@ class DesktopConfigurationTests(TestCase):
         self.assertFalse(result.store.entity('meta', 'last-catalogue-sync', {}))
         self.assertFalse((installed.root / 'settings.json').exists())
         self.assertEqual(result.profiles.get(self.profile['id'])['pdms_template_id'], self.template['id'])
-        self.assertEqual(template_content(result.store.entities('pdms-template')[0]), self.contents)
+        self.assertEqual(template_content(result.store.root, result.store.entities('pdms-template')[0]), self.contents)
+        installed_template, = (installed.root / 'pdms-templates').glob('*.met')
+        self.assertEqual(installed_template.read_bytes(), self.contents)
+        self.assertNotIn('data', result.store.entity('pdms-template', self.template['id']))
         self.assertNotIn('source', result.store.entities('native-material')[0])
         self.assertEqual(result.materials.resolver().resolve('', '', '=100/1')['material_id'], self.material['id'])
         self.assertEqual(result.store.entity('dimension', '25')['od_mm'], 35.5)
@@ -101,7 +104,7 @@ class DesktopConfigurationTests(TestCase):
         self.addCleanup(updated.close)
         self.assertEqual(updated.store.entity('project', 'default'), project)
         self.assertEqual(updated.store.entity('material', self.material['id']), self.material)
-        self.assertEqual(template_content(updated.store.entities('pdms-template')[0]), self.contents)
+        self.assertEqual(template_content(updated.store.root, updated.store.entities('pdms-template')[0]), self.contents)
 
     def test_fresh_workspace_uses_an_enabled_profile_if_default_is_disabled(self):
         default = self.source.profiles.get('default')

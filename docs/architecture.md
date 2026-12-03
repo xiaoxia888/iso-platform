@@ -31,7 +31,7 @@ flowchart TD
 | `services/workspace_scope.py` | SITE／ZONE／多选管线的统一范围、SQL 分页和增量健康状态 |
 | `services/workspace_operations.py` | 跨导入批次的范围队列、逐条进度、部分失败及结果合并 |
 | `services/segmentation.py` | 显式分段、最新材质和规则快照、失败保留旧表及元件错误 |
-| `services/error_workbook.py` | 相同材料问题合并、六列单工作表 Excel |
+| `services/material_errors.py` | 合并相同材料问题并提供六列 CSV 数据 |
 | `services/import_progress.py` | 实际上传后处理进度、重启恢复未完成导入 |
 | `services/tasks.py` | 出图批次、重复解析／生成、范围选择、进度、任务分页和删除恢复 |
 | `services/job_execution.py` | 共用的 PDMS 底图准备和单管线交付，自动补齐所需底图 |

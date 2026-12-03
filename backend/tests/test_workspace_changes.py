@@ -2,6 +2,7 @@ import csv
 import io
 from copy import deepcopy
 from unittest import TestCase
+from urllib.parse import unquote
 from tests import test_workspace_scope as base
 from tests.fixtures import idf,geometry,text
 from app.domain.weld_table import FIELDS,table_cells
@@ -165,19 +166,25 @@ class WorkspaceChangeTests(TestCase):
                 self.assertEqual(row['other_pipeline'], 'NEIGHBOUR')
                 self.assertEqual(self.service.store.get(other['id']), other)
 
-    def test_unknown_pipe_material_error_workbook_can_be_downloaded_during_scope_operation(self):
-        job=self.pipe('A',data=idf(length=25000).replace(b'TEST',b'A').replace(b'CS',b'ZZ'))
+    def test_material_error_csv_can_be_downloaded_during_scope_operation(self):
+        description = 'PIPE ZZ BW, "shop note"'
+        source = (idf(length=25000).replace(b'TEST', b'A')
+                  .replace(text(-20, 'P-CS').encode(), text(-20, '=CODE').encode())
+                  .replace(text(-21, 'PIPE CS BW').encode(), text(-21, description).encode()))
+        job=self.pipe('A',data=source)
         scope=self.scope(kind='zone',node_id=self.z1['id'])
         from app.services.segmentation import segment_job
         segment_job(self.service,job,self.service.materials.resolver());job.update(scope_busy=True,status='segmenting');self.service.store.save(job)
         response=self.client.post('/api/workspace/export',json={'scope':scope.model_dump(),'kind':'material-errors'})
         self.assertEqual(response.status_code,200,response.text[:100])
-        self.assertTrue(response.content.startswith(b'PK'))
+        self.assertEqual(response.headers['Content-Type'].split(';')[0], 'text/csv')
+        self.assertTrue(unquote(response.headers['Content-Disposition']).endswith('材质错误清单.csv'))
+        self.assertTrue(response.content.startswith(b'\xef\xbb\xbf'))
+        row, = list(csv.DictReader(io.StringIO(response.content.decode('utf-8-sig'))))
+        self.assertEqual((row['管线号'], row['材料代码'], row['材料描述']), ('A', "'=CODE", description))
 
-    def test_progress_workbook_excludes_old_errors_in_pipelines_not_processed_this_run(self):
+    def test_progress_csv_excludes_old_errors_in_pipelines_not_processed_this_run(self):
         from app.services.segmentation import segment_job
-        import zipfile
-        from xml.etree import ElementTree as ET
         a=self.pipe('A',data=idf(length=25000).replace(b'TEST',b'A').replace(b'CS',b'ZZ'))
         b=self.pipe('B');scope=self.scope(kind='zone',node_id=self.z1['id'])
         segment_job(self.service,a,self.service.materials.resolver());self.service.store.save(a)
@@ -185,6 +192,6 @@ class WorkspaceChangeTests(TestCase):
         record['rows']=[{'job_id':b['id'],'pipeline':'B','status':'success','reason':''}];self.ops.save(record)
         response=self.client.post('/api/workspace/export',json={'scope':scope.model_dump(),'kind':'material-errors','operation_id':operation['id']})
         self.assertEqual(response.status_code,200)
-        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            sheet=ET.fromstring(archive.read('xl/worksheets/sheet1.xml'))
-            self.assertEqual(len(sheet.findall('.//{*}row')),1)
+        reader = csv.DictReader(io.StringIO(response.content.decode('utf-8-sig')))
+        self.assertEqual(reader.fieldnames, ['管线号', '材料代码', '材料描述', '错误原因', '候选材质', '受影响元件数'])
+        self.assertEqual(list(reader), [])

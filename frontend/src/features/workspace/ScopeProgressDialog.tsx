@@ -61,7 +61,7 @@ export function ScopeProgressDialog({operation,exporting,stopping,pollUnavailabl
     </div>
     {operation.error?<Alert variant="destructive"><AlertDescription>{operation.error}</AlertDescription></Alert>:null}
     {operation.action==='fabrication'&&operation.status==='partial'?<p className="text-sm text-muted-foreground">部分管段未完成，原因见下载包中的管段索引。</p>:null}
-    {operation.action==='segment'&&p.failed>0?<Alert><AlertTitle>部分管线的材质需要维护</AlertTitle><AlertDescription>可下载一个 Excel 错误清单，维护材质库后重新执行管线分段。失败管线的原焊口表保留。</AlertDescription></Alert>:null}
+    {operation.action==='segment'&&p.failed>0?<Alert><AlertTitle>部分管线的材质需要维护</AlertTitle><AlertDescription>可下载材质错误清单，维护材质库后重新执行管线分段。失败管线的原焊口表保留。</AlertDescription></Alert>:null}
     {!busy&&locations?.remaining?<p className="text-sm text-muted-foreground">在焊口表按「未定位／有歧义」筛选，可在「标注检查」列查看原因。</p>:null}
     <DialogFooter>
       {operation.action==='segment'&&p.failed>0?<Button variant="outline" disabled={exporting} onClick={onDownload}><Download data-icon="inline-start"/>{exporting?'导出中…':'下载错误清单'}</Button>:null}

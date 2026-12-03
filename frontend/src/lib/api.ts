@@ -50,10 +50,9 @@ export const api = {
     const response=await fetch('/api/workspace/export',{credentials:'same-origin',...json('POST',{scope,kind,operation_id})})
     if(!response.ok){const data=await response.json().catch(()=>({detail:'导出未完成。'}));throw new Error(data.detail||'导出未完成。')}
     const names: Record<string, string> = {
-      'welds-xlsx': '焊口表.xlsx', welds: '焊口表.csv', support: '支架表.csv', valve: '阀门表.csv', flange: '法兰表.csv',
-      'materials-xlsx': '材料表.xlsx', materials: '材料表.csv',
-      'cuts-xlsx': '切管表.xlsx', cuts: '切管表.csv',
-      'material-errors': '材质错误清单.xlsx', drawings: '所选图纸.zip', 'fabrication-details': '预制管段图.zip',
+      welds: '焊口表.csv', materials: '材料表.csv', support: '支架表.csv', valve: '阀门表.csv', flange: '法兰表.csv',
+      cuts: '切管表.csv',
+      'material-errors': '材质错误清单.csv', drawings: '所选图纸.zip', 'fabrication-details': '预制管段图.zip',
     }
     const url=URL.createObjectURL(await response.blob()),anchor=document.createElement('a')
     anchor.href=url;anchor.download=names[kind] || '表格.csv';document.body.appendChild(anchor);anchor.click();anchor.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
@@ -73,18 +72,18 @@ export const api = {
   materialTable:(job:Job,view:MaterialTableView,search:string,page:number,limit:number,signal?:AbortSignal)=>
     request<MaterialTablePage>(`/jobs/${job.id}/material-table?${new URLSearchParams({view,search,page:String(page),limit:String(limit)})}`,{signal}),
   materialTableFile:(job:Job,view:MaterialTableView,search:string)=>
-    `/api/jobs/${job.id}/material-table.xlsx?${new URLSearchParams({view,search})}`,
+    `/api/jobs/${job.id}/material-table.csv?${new URLSearchParams({view,search})}`,
   cutTable:(job:Job,search:string,page:number,limit:number,signal?:AbortSignal)=>
     request<ReportTablePage>(`/jobs/${job.id}/cut-table?${new URLSearchParams({search,page:String(page),limit:String(limit)})}`,{signal}),
   cutTableFile:(job:Job,search:string)=>
-    `/api/jobs/${job.id}/cut-table.xlsx?${new URLSearchParams({search})}`,
+    `/api/jobs/${job.id}/cut-table.csv?${new URLSearchParams({search})}`,
   pdmsProjects:(signal?:AbortSignal)=>request<{items:import('./types').InstalledPdmsProject[]}>('/pdms-projects',{signal}),
   pdmsProjectTemplates: (project: string, signal?: AbortSignal) => request<{ items: { name: string }[] }>(`/pdms-templates/project?${new URLSearchParams({ project })}`, { signal }),
   pdmsTemplates: (signal?: AbortSignal) => request<{ items: PdmsTemplate[] }>('/pdms-templates', { signal }),
   uploadPdmsTemplate: (file: File) => {
     const form = new FormData()
     form.set('file', file)
-    return request<PdmsTemplate>('/pdms-templates', { method: 'POST', body: form })
+    return request<PdmsTemplate & { replaced: boolean }>('/pdms-templates', { method: 'POST', body: form })
   },
   pdmsTemplateFile: (id: string) => `/api/pdms-templates/${id}/file`,
   deletePdmsTemplate: (id: string) => request<{ deleted: boolean }>(`/pdms-templates/${id}`, { method: 'DELETE' }),

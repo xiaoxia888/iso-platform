@@ -9,7 +9,7 @@ from statistics import median
 from app.domain.models import InputError
 from app.rendering.native_numbers import Glyph, native_number_style, word_bands
 from app.services.paired_cut_dimensions import PaperAxis
-from app.services.paired_cut_glyphs import region_words
+from app.services.paired_cut_glyphs import original_weld_legend, region_words
 from app.services.paired_cut_table import Word, read_cut_rows, table_row_positions
 
 
@@ -31,6 +31,7 @@ class NativeTables:
     material: tuple
     font: object
     cut_box: tuple
+    weld_legends: dict
 
 
 def code_text(value):
@@ -146,7 +147,12 @@ def material_list(sheet, model, words, divider, right, floor, top):
 
 def prepare_native_tables(sheet, model, box):
     words = []
-    cuts = read_cut_rows(sheet, words, inch_hint=model.bore_unit == 'inch-sixteenths')
+    inch_hint = model.bore_unit == 'inch-sixteenths'
+    try:
+        cuts = read_cut_rows(sheet, words, inch_hint=inch_hint)
+    except InputError:
+        words.clear()
+        cuts = read_cut_rows(sheet, words, inch_hint=inch_hint, retry_columns=True)
     if not cuts:
         raise InputError('原图缺少可核对的切管表。')
     left, bottom, right, top = box
@@ -164,7 +170,8 @@ def prepare_native_tables(sheet, model, box):
     material = material_list(sheet, model, [*material_words, *words], left, right, cap+.45, top)
     table_words = [word for row in cuts for word in (row.piece, row.length, row.bore)]
     font = native_number_style(sheet.plot, table_words, [*words, *material_words])
-    return NativeTables(tuple(cuts), material, font, body)
+    legends = {kind: original_weld_legend(sheet, words, kind) for kind in ('shop', 'field')}
+    return NativeTables(tuple(cuts), material, font, body, legends)
 
 
 def material_codes(detail, model):
@@ -186,10 +193,23 @@ def stock_quantities(detail, model):
 
 
 def quantity_ink(sheet, word):
+    text = word.text
+    alternatives = []
+    if text.endswith('M') and '.' not in text:
+        alternatives = [text[:index]+'.'+text[index:] for index in range(1, len(text)-1)]
     for pad in (.12, .20, .29, .38):
         ink = word_bands(sheet.plot, word, padding=pad, mixed=True)
         if ink:
-            return ink
+            return text, *ink
+        for candidate in alternatives:
+            ink = word_bands(sheet.plot, replace(word, text=candidate), padding=pad, mixed=True)
+            if ink is None:
+                continue
+            _, base, bands = ink
+            left, right, strokes = bands[candidate.index('.')]
+            ys = [y for path in strokes for _, y in path]
+            if right-left <= .35 and max(ys)-min(ys) <= .38 and abs(min(ys)-base) <= .20:
+                return candidate, *ink
     raise InputError('原图材料数量缺少可复用的笔画。')
 
 
@@ -200,11 +220,13 @@ def update_quantity(sheet, font, row, value, unit):
     if row.quantity.text.endswith('M') != bool(expected_unit):
         raise InputError(f'材料 {row.code} 的来源单位与详图计料单位无法核对。')
     actual = float(row.quantity.text.rstrip('M'))
-    if abs(actual-value) < .00001:
+    if not expected_unit and abs(actual-value) < .00001:
         return (), ()
-    size, base, bands = quantity_ink(sheet, row.quantity)
+    source, size, base, bands = quantity_ink(sheet, row.quantity)
+    if abs(float(source.rstrip('M'))-value) < .00001:
+        return (), ()
     glyphs = dict(font.glyphs)
-    for char, (left, right, strokes) in zip(row.quantity.text, bands):
+    for char, (left, right, strokes) in zip(source, bands):
         ink = tuple(tuple(((x-left)/size, (y-base)/size) for x, y in path) for path in strokes)
         glyphs[char] = Glyph((right-left)/size, ink)
     local = replace(font, glyphs=glyphs, height=size,
@@ -236,14 +258,14 @@ def material_edits(sheet, tables, detail, model):
     return masks, strokes
 
 
-def native_cut_text(sheet, tables, source, cut, number):
+def native_cut_text(sheet, tables, source, cut, number, *, bore=None):
     positions = table_row_positions(sheet, tables.cuts, tables.font)
     y, _, cell = next(entry for entry in positions[source.column] if entry[1] == source)
     style = tables.font
     size = style.height
     result = []
     for value, word, right in ((number, source.piece, False), (str(cut.length), cell, True),
-                               (source.bore.text, source.bore, False)):
+                               (source.bore.text if bore is None else bore, source.bore, False)):
         width = style.width(value, size)
         center = word.box[2]-width/2 if right else word.box[0]+width/2
         result.extend(style.draw(value, (center, y), size))

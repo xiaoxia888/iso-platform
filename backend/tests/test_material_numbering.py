@@ -3,8 +3,6 @@ import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from xml.etree import ElementTree
-from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
@@ -145,14 +143,14 @@ class MaterialNumberingTests(TestCase):
         self.assertEqual(csv_response.status_code, 200, csv_response.text)
         csv_rows = list(csv.DictReader(io.StringIO(csv_response.content.decode('utf-8-sig'))))
         self.assertEqual({row['材料编码']: (float(row['数量']), row['单位']) for row in csv_rows}, displayed)
-        excel = self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'materials-xlsx'})
-        self.assertEqual(excel.status_code, 200)
-        with ZipFile(io.BytesIO(excel.content)) as workbook:
-            sheet = ElementTree.fromstring(workbook.read('xl/worksheets/sheet1.xml'))
-        headers, *values = [[''.join(cell.itertext()) for cell in row]
-                             for row in sheet.findall('{*}sheetData/{*}row')]
-        excel_rows = [dict(zip(headers, row)) for row in values]
-        self.assertEqual({row['材料编码']: (float(row['数量']), row['单位']) for row in excel_rows}, displayed)
+        detail = self.client.get(f'/api/jobs/{key}/material-table.csv?view=detail&search=C-CAP')
+        self.assertEqual(detail.status_code, 200, detail.text)
+        self.assertIn("filename*=UTF-8''", detail.headers['content-disposition'])
+        self.assertTrue(detail.headers['content-disposition'].endswith('.csv'))
+        detail_rows = list(csv.DictReader(io.StringIO(detail.content.decode('utf-8-sig'))))
+        self.assertEqual({row['元件编号'] for row in detail_rows}, {'C-CAP-1', 'C-CAP-2'})
+        self.assertEqual(self.client.get(f'/api/jobs/{key}/material-table.xlsx').status_code, 404)
+        self.assertEqual(self.client.post('/api/workspace/export', json={'scope': scope, 'kind': 'materials-xlsx'}).status_code, 422)
 
     def test_material_table_uses_catalogue_size_and_the_tag_of_an_angled_fitting(self):
         source = idf([geometry(136, (5000, 0, 0), (5100, 0, 0), material=2, skey='FAFL'),

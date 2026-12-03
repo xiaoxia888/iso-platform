@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | 项目、启用状态、配置绑定和版本 | SQLite `entities`，kind=`project` | 可编辑、可分页查询；项目删除直接移除记录与所属业务数据 |
 | 可复用的模板、焊口规则与元件参数 | `entities`，kind=`drawing-profile`；项目保存 `profile_id` | 多个项目共用一套配置，管线保存所用配置版本和快照 |
+| 上传的 PDMS 出图选项文件 | `data/pdms-templates/` 中按模板 ID 保存的 `.met` 或 `.imp`，文件名和绑定记录在 SQLite | 同名上传替换该模板文件，已有出图配置继续引用原模板 ID。旧版模板在启动时迁入此目录 |
 | SITE、ZONE、项目的 PDMS 来源绑定 | `entities` 中的 `drawing-site`、`drawing-zone` 及 project 的 `pdms_source` | 保存项目结构和原生工程/MDB/用户/原生选项文件；同步管线另存原生引用、来源路径和三文件校验值 |
 | SITE／ZONE 目录及归属 | `entities`，kind=`drawing-site`／`drawing-zone` | 按项目维护，树只在结构变化后查询 |
 | PDMS 工程代码、MDB、用户绑定及管线原生引用 | 项目的 `pdms_source` 与管线的 `source_origin` | 支持跨工程来源追溯；三文件按原生配套文件模式保存，密码仍由本机加密凭据提供 |

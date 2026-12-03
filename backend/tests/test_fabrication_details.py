@@ -1,5 +1,6 @@
+import csv
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -240,7 +241,8 @@ class FabricationDetailTests(TestCase):
                     index, = worksheet(archive.read('管段索引.xlsx'))
                     self.assertEqual(index['管段号'], 'A')
                     self.assertEqual(index['页数'], '1')
-                    rows = worksheet(archive.read('TEST/材料表.xlsx'))
+                    self.assertNotIn('TEST/材料表.xlsx', archive.namelist())
+                    rows = list(csv.DictReader(StringIO(archive.read('TEST/材料表.csv').decode('utf-8-sig'))))
                     self.assertAlmostEqual(sum(float(row['数量']) for row in rows), 3.6)
                 latest = self.service.store.get(job['id'])
                 self.assertEqual(latest['status'], job['status'])

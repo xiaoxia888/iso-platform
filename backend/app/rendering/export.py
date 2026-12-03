@@ -16,11 +16,11 @@ from app.rendering.plt_pdf import draw_plt_base
 from app.domain.weld_table import FIELDS, counted_welds, is_cross_line_supplement, table_cells
 from app.domain.location_state import effective_location_status,location_notes
 from app.rendering.label_geometry import diamond
-from app.rendering.workbook import table_workbook
 from app.services.components.tables import export_tables
 
 PT = 72/25.4
 CUT_DRAWING_DRAFT = '切管图待复核'
+WELD_CSV_COLUMNS = [*FIELDS, '接口类型', '相邻管线号']
 
 
 def weld_export_rows(jobs):
@@ -55,31 +55,16 @@ def weld_export_rows(jobs):
 def write_weld_csv(stream, jobs):
     rows = weld_export_rows(jobs)
     writer = csv.writer(stream)
-    writer.writerow(FIELDS)
-    writer.writerows([cells[name] for name in FIELDS] for _, cells in rows)
+    writer.writerow(WELD_CSV_COLUMNS)
+    for weld, cells in rows:
+        interface = '跨线补焊' if is_cross_line_supplement(weld) else ''
+        writer.writerow([*(cells[name] for name in FIELDS), interface, weld.get('other_pipeline') or ''])
     return len(rows)
 
 
 def write_weld_table(path: Path, welds):
     with path.open('w', encoding='utf-8-sig', newline='') as stream:
         write_weld_csv(stream, [{'id': '', 'welds': welds}])
-
-
-def weld_workbook(jobs):
-    headers = [*FIELDS[:3], '接口类型', '相邻管线号', *FIELDS[3:]]
-    widths = {'管线号': 35, '相邻管线号': 35, '描述1': 54, '描述2': 54}
-    widths.update(dict.fromkeys(('元件1坐标', '元件2坐标', '焊点位置'), 30))
-    supplement_label = '跨线补焊'
-
-    def values():
-        for weld, cells in weld_export_rows(jobs):
-            cells.update({'接口类型': supplement_label if is_cross_line_supplement(weld) else '',
-                          '相邻管线号': weld.get('other_pipeline') or ''})
-            yield [cells[name] for name in headers]
-
-    type_column = headers.index('接口类型')
-    return table_workbook('焊口表', headers, [widths.get(name, 16) for name in headers], values(),
-                          highlight=lambda row: row[type_column] == supplement_label)
 
 
 def svg_document(sheet, placements=(), *, draft=False):

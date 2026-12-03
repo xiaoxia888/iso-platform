@@ -8,7 +8,7 @@ def cross(a, b):
     return a[0]*b[1]-a[1]*b[0]
 
 
-def plate_faces(plot):
+def plate_faces(plot, *, capture_paths=False):
     """Find thin native flange plates and the centre of each axial face."""
     result = []
     for path in plot.paths:
@@ -41,7 +41,10 @@ def plate_faces(plot):
         axis = subtract(faces[1], faces[0])
         length = math.hypot(*axis)
         if length >= .15:
-            result.append({'faces': faces, 'axis': tuple(v/length for v in axis)})
+            plate = {'faces': faces, 'axis': tuple(v/length for v in axis)}
+            if capture_paths:
+                plate['path'] = path
+            result.append(plate)
     return result
 
 

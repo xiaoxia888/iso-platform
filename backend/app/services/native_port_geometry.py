@@ -83,7 +83,7 @@ def root_symbol_matches(symbol, origin, hit_points):
     return any(left <= x <= right and bottom <= y <= top for x, y in hit_points)
 
 
-def wall_contours(component,model,sheet,symbols,*,hit_points=None):
+def wall_contours(component,model,sheet,symbols,*,hit_points=None,capture_paths=False):
     """Native closed wall-fitting bodies, independent of a HIT's layout anchor."""
     if not component.segments:return []
     root=component.segments[0][1]
@@ -93,7 +93,7 @@ def wall_contours(component,model,sheet,symbols,*,hit_points=None):
     if not direction:return []
     hosts=[p for p in model.components if p.kind=='pipe' and len(p.ports)==2 and segment_distance(root,*p.ports)[0]<.15]
     axes=[unit(projection(subtract(p.ports[1],p.ports[0]),model.options[41])) for p in hosts]
-    result=[]
+    result={}
     for path in sheet.plot.paths:
         if not 5<=len(path)<=12 or path[0]!=path[-1]:continue
         origin=path[0]
@@ -102,8 +102,14 @@ def wall_contours(component,model,sheet,symbols,*,hit_points=None):
         if not any(root_symbol_matches(s,origin,hit_points) for s in symbols):continue
         if not any(axis and abs(axis[0]*direction[1]-axis[1]*direction[0])>.25 and axis_evidence(sheet.plot,origin,axis) for axis in axes):continue
         tip=outline_axis_tip(path,origin,direction)
-        if tip is not None:result.append((origin,tip,root,branches[0]))
-    return list({(point_key(a),point_key(b)):(a,b,c,d) for a,b,c,d in result}.values())
+        if tip is not None:
+            body = (origin,tip,root,branches[0])
+            key = point_key(origin),point_key(tip)
+            if capture_paths:
+                result[(*key,tuple(path))] = (*body,path)
+            else:
+                result[key] = body
+    return list(result.values())
 
 
 def wall_body(component,model,sheet,symbols):
