@@ -1,4 +1,4 @@
-import type { CatalogueSync, Classification, Dimension, DrawingTemplate, EngineSettings, ImportPreview, Job, Location, Material, MaterialDraft, MaterialMatch, NativeMaterial, NativePage, PageData, Project, ProjectDraft, Rules } from './types'
+import type { CatalogueSync, Classification, Dimension, DrawingTemplate, EngineRuntime, EngineSettings, ImportPreview, Job, Location, Material, MaterialDraft, MaterialMatch, NativeMaterial, NativePage, PageData, PdmsConnectionDraft, PdmsConnectionUsage, Project, ProjectDraft, Rules } from './types'
 import type { DrawingTask, DrawingTaskSummary,DrawingSite,DrawingZone,TreePipeline,ObjectKind,PlotTarget } from './types'
 import type { AnnotationFilters,AnnotationPage,PdmsTemplate,PipelineSummary } from './types'
 import type {TreeScope,ScopePage,TreeHealth,ScopeOperation,ImportProgress,MaterialError,MaterialTableView,MaterialTablePage,ReportTablePage} from './types'
@@ -77,7 +77,9 @@ export const api = {
     request<ReportTablePage>(`/jobs/${job.id}/cut-table?${new URLSearchParams({search,page:String(page),limit:String(limit)})}`,{signal}),
   cutTableFile:(job:Job,search:string)=>
     `/api/jobs/${job.id}/cut-table.csv?${new URLSearchParams({search})}`,
-  pdmsProjects:(signal?:AbortSignal)=>request<{items:import('./types').InstalledPdmsProject[]}>('/pdms-projects',{signal}),
+  pdmsProjects:(signal?:AbortSignal,install?:string)=>request<{items:import('./types').InstalledPdmsProject[]}>('/pdms-projects',{
+    ...(install ? json('POST',{install}) : {}),signal,
+  }),
   pdmsProjectTemplates: (project: string, signal?: AbortSignal) => request<{ items: { name: string }[] }>(`/pdms-templates/project?${new URLSearchParams({ project })}`, { signal }),
   pdmsTemplates: (signal?: AbortSignal) => request<{ items: PdmsTemplate[] }>('/pdms-templates', { signal }),
   uploadPdmsTemplate: (file: File) => {
@@ -141,7 +143,12 @@ export const api = {
   list: () => request<Job[]>('/jobs'),
   get: (id: string, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
   settings: () => request<EngineSettings>('/settings'),
-  saveSettings: (value: Partial<EngineSettings> & { password: string }) => request<EngineSettings>('/settings', json('PUT', value)),
+  saveConnection: (value: EngineRuntime & PdmsConnectionDraft) => request<EngineSettings>('/settings/connections', json('PUT', value)),
+  testConnection: (value: EngineRuntime & PdmsConnectionDraft) => request<EngineSettings>('/settings/connections/test', json('POST', value)),
+  setDefaultConnection: (id: string) => request<EngineSettings>(`/settings/connections/${id}/default`, { method: 'PUT' }),
+  connectionUsage: (id: string, signal?: AbortSignal) => request<PdmsConnectionUsage>(`/settings/connections/${id}/usage`, { signal }),
+  deleteConnection: (id: string, expected_default_id: string | null, replacement_id: string | null) =>
+    request<EngineSettings>(`/settings/connections/${id}`, json('DELETE', { expected_default_id, replacement_id })),
   example: (projectId?: string) => request<Job>(`/jobs/example${projectId ? '?project_id='+encodeURIComponent(projectId) : ''}`, { method: 'POST' }),
   upload: (mode: string, files: File[], projectId?: string) => {
     const body = new FormData()

@@ -22,7 +22,7 @@ from app.services.fabrication_paired import PairedFabrication
 from app.services.job_execution import verified_native_cut_table
 from app.services.locating import locate_welds
 from app.services.material_table import DETAIL_COLUMNS
-from app.services.pdms_templates import read_template, synchronized_options, synchronized_settings
+from app.services.pdms_templates import drawing_credentials, read_template, synchronized_options
 
 
 INDEX_COLUMNS = ('SITE', 'ZONE', '管线号', '管段号', '现场焊口', '预制焊口', '页数', '文件', '说明')
@@ -57,24 +57,22 @@ def check_snapshot(service, expected, operation_id):
     return job
 
 
-def drawing_settings(service, job):
-    values = dict(service.settings.value)
+def drawing_options(service, job, values):
     origin = job.get('source_origin') or {}
     if origin.get('kind') == 'pdms':
-        return synchronized_settings(values, job), {'source_options': synchronized_options(service.store, job)}
+        return {'source_options': synchronized_options(service.store, job)}
 
     project = service.projects.get(job['project_id'])
     profile_template = project.get('pdms_template_id')
     source = project.get('pdms_source') or {}
     if source and (source.get('option_name') or source.get('options') or profile_template):
-        from app.services.pdms_sync import selected_options, settings
-        values = settings(service, project)
-        _, _, options = selected_options(service, dict(project, pdms_template_id=profile_template), values)
-        return values, {'source_options': options}
+        from app.services.pdms_sync import selected_options
+        _, _, options = selected_options(service, project, dict(values, options=source.get('options') or values['options']))
+        return {'source_options': options}
     if profile_template:
         _, data = read_template(service.store, profile_template)
-        return values, {'source_options': data}
-    return values, {'template_id': job.get('drawing_template', 'source')}
+        return {'source_options': data}
+    return {'template_id': job.get('drawing_template', 'source')}
 
 
 def drawn_piece_numbers(job):
@@ -104,10 +102,10 @@ def prepare_pipeline(service, expected, inch_sizes, operation_id):
     if paired:
         draw = PairedFabrication(model, sheets, job, numbers).draw
     else:
-        settings, options = drawing_settings(service, job)
-        password = service.settings.password()
+        settings, password = drawing_credentials(service, job)
         if not password:
             raise InputError('请先在引擎设置中配置 PDMS 登录信息。')
+        options = drawing_options(service, job, settings)
         source = prepare_spool_source(data, job['welds'])
         draw = partial(draw_engine_detail, source, (settings, password, options), engine_workspace_root())
     with service.store.lock:

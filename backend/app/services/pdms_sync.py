@@ -28,13 +28,13 @@ def settings(service, project):
         raise InputError('请先为项目绑定 PDMS 工程及 MDB。')
     if not project['enabled']:
         raise InputError('项目已停用。')
-    values = dict(service.settings.value, **source)
-    values['options'] = source.get('options') or service.settings.value.get('options', '')
+    values = service.settings.engine_settings(source)
+    values['options'] = source.get('options') or values['options']
     return values
 
 
 def run(service, project, values, install, module, macro, directory):
-    password = service.settings.password()
+    password = service.settings.password(values)
     messages = directory/'isodraft-messages.txt' if module == 'IsoDraft' else directory/'scratch'/'mess'
     try:
         try:
@@ -121,7 +121,7 @@ def export_group(service, project, values, install, base, options, group):
             batch_error = error
         sections = export_log_sections(base/'engine.log')
 
-    password = service.settings.password() if sections else ''
+    password = service.settings.password(values) if sections else ''
     for index, (row, directory) in enumerate(targets):
         try:
             if index in sections:
@@ -198,6 +198,8 @@ def pull(service, tasks, project, refs):
                           **{key: value for key, value in row.items() if key != 'branches'},
                           'user': values['user'], 'format': 'idf', 'exported_at': timestamp(), 'engine_install': str(install),
                           'options_file': options_file, 'options_sha256': options_hash, 'bundle': bundle}
+                if values.get('connection_id'):
+                    origin['connection_id'] = values['connection_id']
                 with service.store.lock:
                     replaces = state.replaced_jobs(row['ref'], zone['id'])
                     task = tasks.create_native(files, origin, project['id'], zone['id'], replaces=replaces)

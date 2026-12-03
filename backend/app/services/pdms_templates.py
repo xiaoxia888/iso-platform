@@ -26,10 +26,14 @@ def is_synced_idf(job):
     return origin.get('kind') == 'pdms' and origin.get('format') == 'idf'
 
 
-def synchronized_settings(settings, job):
-    origin = job['source_origin']
-    return dict(settings, project=origin['project'], mdb=origin['mdb'], user=origin['user'],
-                install=origin.get('engine_install') or settings['install'])
+def drawing_credentials(service, job):
+    origin = job.get('source_origin') or {}
+    if origin.get('kind') == 'pdms':
+        settings, password = service.settings.credentials(origin)
+        settings['install'] = settings['install'] or origin.get('engine_install', '')
+        return settings, password
+    project = service.projects.get(job['project_id'], include_deleted=True)
+    return service.settings.credentials(project.get('pdms_source'))
 
 
 def synchronized_options(store, job):

@@ -33,6 +33,81 @@ class NativeSourceTests(TestCase):
         values = pdms_sync.settings(self.service,self.project)
         self.assertEqual((values['project'],values['mdb'],values['user']),('SAM','/SAMPLE','SYSTEM'))
 
+    def test_saved_connection_controls_imported_idf_sync_and_later_redraw(self):
+        from app.services.job_execution import restore_job
+        from tests.test_native_bundle import native_files
+
+        install = Path('C:/PDMS')
+        endpoint = '/api/settings/connections'
+        with (patch.dict(os.environ, {'PDMS_PASSWORD': ''}),
+              patch('app.services.settings.validate_settings', return_value=(install, self.options)),
+              patch('app.services.settings.protect', side_effect=lambda value, decrypt=False: value[::-1])):
+            body = dict(install=str(install), options=str(self.options), name='本机常用', project='SAM',
+                        mdb='/SAMPLE', user='SYSTEM', password='first-test-password')
+            response = self.client.put(endpoint, json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+            default, = response.json()['connections']
+            response = self.client.put(endpoint, json=dict(body, name='工程连接', project='ABC', mdb='/PIPING',
+                                                          user='DESIGN', password='second-test-password'))
+            self.assertEqual(response.status_code, 200, response.text)
+            native = next(row for row in response.json()['connections'] if row['project'] == 'ABC')
+            invalid = self.client.put(endpoint, json={'password': body['password']})
+            self.assertEqual(invalid.status_code, 422)
+            self.assertNotIn(body['password'], invalid.text)
+            project = self.client.post('/api/projects', json={
+                'name': '同步连接测试', 'pdms_source': {'connection_id': native['id']},
+            }).json()
+            self.assertEqual(project['pdms_source']['user'], 'DESIGN')
+
+            calls = []
+
+            def run(installation, module, values, password, macro, directory):
+                calls.append((module, values['project'], values['mdb'], values['user'], password))
+                if module == 'Design':
+                    (directory/'model.xml').write_text('<model><pipe><name>/TEST</name><ref>=1/2</ref>'
+                        '<site>/S</site><zone>/Z</zone></pipe></model>', encoding='utf-8')
+                else:
+                    native_transfer(directory)
+                return 0, 0.1
+
+            project_api = f'/api/projects/{project["id"]}'
+            with (patch.object(pdms_sync, 'validate_connection', return_value=install),
+                  patch.object(pdms_sync, 'validate_settings', return_value=(install, self.options)),
+                  patch.object(pdms_sync, 'run_batch', side_effect=run)):
+                result = self.client.post(project_api+'/pdms/pull', json={'refs': ['=1/2']})
+            self.assertEqual(result.status_code, 200, result.text)
+            result = result.json()
+            self.assertEqual(result['failed'], [])
+            job = self.service.store.get(result['items'][0]['id'])
+            self.assertEqual(job['source_origin']['connection_id'], native['id'])
+            expected_login = ('ABC', '/PIPING', 'DESIGN', 'second-test-password')
+            self.assertEqual(calls, [(module, *expected_login) for module in ('Design', 'IsoDraft')])
+
+            def render(data, pipeline, values, password, directory, **options):
+                calls.append(('draw', values['project'], values['mdb'], values['user'], password))
+                if pipeline == job['name'] and options.get('source_options'):
+                    self.assertEqual(options['source_options'], self.options.read_bytes())
+                directory.mkdir(parents=True)
+                native_files(directory)
+                return [], {}
+
+            imported = self.service.create('restore', [('TEST.idf', idf())], project_id=project['id'])
+            unbound = self.service.create('restore', [('TEST.idf', idf())], project_id='default')
+            with patch('app.services.job_execution.engine_workspace_root', return_value=self.options.parent/'drawing'):
+                restore_job(self.service, imported, render)
+                self.assertEqual(calls[-1], ('draw', *expected_login))
+                self.assertEqual(self.client.put(f'{endpoint}/{native["id"]}/default').status_code, 200)
+                restore_job(self.service, unbound, render)
+                self.assertEqual(calls[-1], ('draw', *expected_login))
+                self.assertEqual(self.client.put(f'{endpoint}/{default["id"]}/default').status_code, 200)
+                rebound = self.client.put(project_api, json={'name': project['name'], 'revision': project['revision'],
+                                            'pdms_source': {'connection_id': default['id']}})
+                self.assertEqual(rebound.status_code, 200, rebound.text)
+                restore_job(self.service, job, render)
+                self.assertEqual(calls[-1], ('draw', *expected_login))
+                restore_job(self.service, imported, render)
+                self.assertEqual(calls[-1], ('draw', 'SAM', '/SAMPLE', 'SYSTEM', 'first-test-password'))
+
     def test_installed_projects_expose_local_display_names_with_login_codes(self):
         root = self.options.parent
         self.service.settings.value['install'] = str(root)
@@ -43,6 +118,40 @@ class NativeSourceTests(TestCase):
             response = self.client.get('/api/pdms-projects')
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['items'], [{'code': 'SAM', 'name': 'Sample'}, {'code': 'TST', 'name': 'TST'}])
+
+    def test_connection_deletion_keeps_original_source_and_finds_a_matching_account(self):
+        connection_url = '/api/settings/connections'
+        with (patch.dict(os.environ, {'PDMS_PASSWORD': ''}),
+              patch('app.services.settings.protect', side_effect=lambda value, decrypt=False: value[::-1]),
+              patch('app.services.settings.validate_settings', return_value=(Path('C:/PDMS'), self.options))):
+            identity = dict(project='TST', mdb='/PIPING', user='DESIGN')
+            setup = dict(identity, install='C:/PDMS', name='项目连接', password='old-test-password')
+            first = self.client.put(connection_url, json=setup).json()['connections'][-1]['id']
+            second = self.client.put(connection_url, json=dict(setup, name='同账号连接', password='active-password')).json()['connections'][-1]['id']
+            self.client.put(f'{connection_url}/{first}/default')
+            response = self.client.post('/api/projects', json={
+                'name': '保留已绑定项目', 'pdms_source': {'connection_id': first},
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+            project = response.json()
+            job = self.service.create('restore', [('TEST.idf', idf())], project_id=project['id'])
+            origin = dict(identity, kind='pdms', format='idf', connection_id=first, ref='=1/2')
+            self.service.store.mutate(job['id'], lambda row: row.update(source_origin=origin))
+
+            usage = self.client.get(f'{connection_url}/{first}/usage').json()
+            self.assertEqual((usage['projects'], usage['synced_pipelines']), (1, 1))
+            self.assertTrue(usage['matching_connection_available'])
+            self.assertIn(second, {row['id'] for row in usage['replacements']})
+            removed = self.client.request('DELETE', f'{connection_url}/{first}', json={
+                'expected_default_id': first, 'replacement_id': second,
+            })
+            self.assertEqual(removed.status_code, 200, removed.text)
+            self.assertEqual(self.service.projects.get(project['id'])['pdms_source']['connection_id'], first)
+            self.assertEqual(self.service.store.get(job['id'])['source_origin'], origin)
+            self.assertEqual(self.service.settings.password(origin), 'active-password')
+            usage = self.client.get(f'{connection_url}/{second}/usage').json()
+            self.assertEqual((usage['projects'], usage['synced_pipelines']), (1, 1))
+            self.assertFalse(usage['matching_connection_available'])
 
     def test_native_inventory_filters_templates_and_discards_temporary_data(self):
         directories = []

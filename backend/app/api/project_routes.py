@@ -3,7 +3,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.api.schemas import Revision
+from app.api.schemas import PdmsInstallation, Revision
 from app.domain.templates import template_catalog
 from app.services.projects import ProjectInput
 
@@ -16,10 +16,18 @@ class ProjectSelection(Revision):
 
 @router.get('/pdms-projects')
 def pdms_projects(request: Request):
+    return local_projects(request.app.state.jobs.settings.value.get('install'))
+
+
+@router.post('/pdms-projects')
+def inspect_pdms_installation(payload: PdmsInstallation):
+    return local_projects(payload.install)
+
+
+def local_projects(install):
     from app.engines.pdms import validate_install
     from app.engines.pdms_environment import installed_projects
 
-    install = request.app.state.jobs.settings.value.get('install')
     return {'items': installed_projects(validate_install(install)) if install else []}
 
 

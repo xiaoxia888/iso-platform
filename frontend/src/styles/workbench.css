@@ -55,12 +55,22 @@
 .preview [data-slot=alert] { margin:0; flex-shrink:0; }
 .drawing-scroll { flex:1; min-height:0; max-height:none; }
 .run-log { min-height:0; flex:1; overflow:auto; gap:10px; padding-right:8px; }
-.settings-page { display:flex; flex-direction:column; flex:1; min-height:0; width:100%; max-width:850px; margin:0 auto; gap:12px; }
+.settings-page { display:flex; flex-direction:column; flex:1; min-height:0; width:100%; max-width:1220px; margin:0 auto; gap:12px; }
 .settings-page form { display:flex; flex-direction:column; flex:1; min-height:0; }
 .settings-page [data-slot=card] { display:flex; flex-direction:column; flex:1; min-height:0; margin:0; }
 .settings-page [data-slot=card-header],.settings-page [data-slot=card-footer] { flex-shrink:0; }
 .settings-page [data-slot=card-content] { flex:1; min-height:0; overflow:auto; }
 .settings-page [data-slot=field-group] { gap:16px; }
+.engine-connection-workspace { display:grid; grid-template-columns:minmax(260px,340px) minmax(0,1fr); align-items:start; gap:16px; }
+@media (max-width:900px) { .engine-connection-workspace { grid-template-columns:minmax(0,1fr); } }
+@media (min-width:901px) and (min-height:640px) {
+  .settings-page .engine-settings-content { overflow:hidden; }
+  .engine-settings-fields { height:100%; min-height:0; }
+  .engine-connection-workspace { flex:1; min-height:0; align-items:stretch; }
+  .engine-connection-directory { min-height:0; grid-template-rows:auto auto minmax(0,1fr) auto; }
+  .engine-connection-list { overflow:auto; align-content:start; scrollbar-gutter:stable; }
+  .engine-connection-editor { align-self:start; max-height:100%; overflow:auto; }
+}
 @media (min-width:761px) and (max-width:900px) { .task-list .task-items { grid-column:auto; } }
 @media (max-width:1260px) { main { padding:14px; } .workspace-grid { grid-template-columns:200px minmax(0,1fr); } }
 @media (max-width:1100px) and (min-width:761px) { .app-shell { grid-template-columns:64px minmax(0,1fr); } .sidebar { padding:18px 8px; } .brand { padding:0 8px 22px; } .brand span,.sidebar nav button>span,.sidebar-footer span { display:none; } .sidebar nav button { padding:0; justify-content:center; gap:0; } .sidebar-footer { justify-content:center; padding:18px 0 0; } .job-context { column-gap:8px; } }

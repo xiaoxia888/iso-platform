@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 import { Field, FieldLabel, FieldGroup, FieldDescription } from '@/components/ui/field'
@@ -8,12 +9,17 @@ import { Textarea } from '@/components/ui/textarea'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Switch } from '@/components/ui/switch'
 import { api } from '@/lib/api'
-import type { Project, DrawingProfile } from '@/lib/types'
-import { PdmsProjectField } from './PdmsProjectField'
+import type { Project, DrawingProfile, EngineSettings, PdmsIdentity, PdmsSource } from '@/lib/types'
+import { PdmsConnectionSelect } from '@/features/settings/PdmsConnectionSelect'
+import { usePdmsProjects } from './PdmsProjectField'
 
-type NativeSource = NonNullable<Project['pdms_source']>
+const ORIGINAL_SOURCE = ':original:'
 
-function ProjectOptions({ source, onChange }: { source: NativeSource; onChange: (source: NativeSource) => void }) {
+function sameSource(first: PdmsIdentity, second: PdmsIdentity) {
+  return first.project === second.project && first.mdb === second.mdb && first.user === second.user
+}
+
+function ProjectOptions({ source, onChange }: { source: PdmsSource; onChange: (source: PdmsSource) => void }) {
   const code = source.project.trim()
   const validCode = /^[A-Z0-9_-]{2,10}$/.test(code)
   const [result, setResult] = useState<{ code: string; names: string[]; error?: string } | null>(null)
@@ -54,15 +60,37 @@ function ProjectOptions({ source, onChange }: { source: NativeSource; onChange: 
   </Field>
 }
 
-export function ProjectEditor({ project, profiles, onClose, onSaved }: {project?:Project;profiles:DrawingProfile[];onClose:()=>void;onSaved:(value:Project)=>Promise<void>}) {
+export function ProjectEditor({ project, profiles, settings, onClose, onSaved }: {
+  project?: Project; profiles: DrawingProfile[]; settings: EngineSettings | null; onClose: () => void; onSaved: (value: Project) => Promise<void>
+}) {
   const [draft, setDraft] = useState({name:project?.name||'',description:project?.description||'',profile_id:project?.profile_id||profiles[0]?.id||'',enabled:project?.enabled??true})
   const [linked, setLinked] = useState(Boolean(project?.pdms_source))
-  const [source, setSource] = useState<NonNullable<Project['pdms_source']>>(project?.pdms_source||{project:'',mdb:'/SAMPLE',user:'SYSTEM'})
+  const original = project?.pdms_source
+  const [selection, setSelection] = useState<string | null>(null)
+  const [template, setTemplate] = useState({ option_name: original?.option_name ?? null, options: original?.options ?? null })
   const [busy, setBusy] = useState(false)
+  const connections = settings?.connections ?? []
+  const matched = original && (connections.find(row => row.id === original.connection_id && sameSource(row, original)) ||
+    connections.find(row => sameSource(row, original)))
+  const choice = selection ?? (original ? matched?.id ?? ORIGINAL_SOURCE : settings?.default_connection_id ?? '')
+  const connection = connections.find(row => row.id === choice)
+  const source = connection ? {
+    connection_id: connection.id, project: connection.project, mdb: connection.mdb, user: connection.user, ...template,
+  } : choice === ORIGINAL_SOURCE && original ? { ...original, ...template } : null
+  const installedProjects = usePdmsProjects(linked && settings?.install ? 'saved' : false)
+  const projectLabel = installedProjects?.find(row => row.code === source?.project)?.name
+  const displayProject = projectLabel && projectLabel !== source?.project ? `${projectLabel}（${source?.project}）` : source?.project
+
+  function selectConnection(id: string) {
+    const targetProject = id === ORIGINAL_SOURCE ? original?.project : connections.find(row => row.id === id)?.project
+    setSelection(id)
+    if (targetProject !== source?.project) setTemplate({ option_name: null, options: null })
+  }
+
   const submit = async (event:React.FormEvent) => {
     event.preventDefault(); setBusy(true)
     try {
-      const result = await api.saveProject({ ...draft, pdms_source: linked ? { ...source, project: source.project.trim() } : undefined, revision: project?.revision }, project?.id)
+      const result = await api.saveProject({ ...draft, pdms_source: linked ? source : undefined, revision: project?.revision }, project?.id)
       await onSaved(result); toast.success('项目已保存。'); onClose()
     } catch (error) { toast.error((error as Error).message) }
     finally { setBusy(false) }
@@ -77,13 +105,25 @@ export function ProjectEditor({ project, profiles, onClose, onSaved }: {project?
       </NativeSelect><FieldDescription>多个项目可以共用出图配置。</FieldDescription></Field>
       <Field orientation="horizontal"><FieldLabel htmlFor="pdms-linked">绑定 PDMS 工程</FieldLabel><Switch id="pdms-linked" checked={linked} onCheckedChange={setLinked}/></Field>
       {linked?<>
-        <PdmsProjectField id="pdms-project" value={source.project} onChange={project => setSource(current =>
-          current.project === project ? current : { ...current, project, option_name: null, options: null })} />
-        <Field><FieldLabel htmlFor="pdms-mdb">PDMS MDB</FieldLabel><Input id="pdms-mdb" required value={source.mdb} onChange={event=>setSource({...source,mdb:event.target.value})}/></Field>
-        <Field><FieldLabel htmlFor="pdms-user">PDMS 登录用户</FieldLabel><Input id="pdms-user" required value={source.user} onChange={event=>setSource({...source,user:event.target.value})}/><FieldDescription>读取该 MDB 可见的设计管线，密码使用引擎设置中保存的凭据。</FieldDescription></Field>
-        <ProjectOptions source={source} onChange={setSource} />
+        <Field>
+          <FieldLabel htmlFor="pdms-connection">同步连接</FieldLabel>
+          <PdmsConnectionSelect id="pdms-connection" label="同步连接" value={choice} connections={connections}
+            defaultId={settings?.default_connection_id} disabled={busy} onChange={selectConnection}
+            original={original && !matched ? {
+              value: ORIGINAL_SOURCE, label: original.connection_id ? '原有连接（待重新绑定）' : '原有连接',
+            } : undefined} />
+          {source ? <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted p-2.5">
+            <FieldDescription className="break-all" aria-label="PDMS 连接信息">{displayProject} · {source.mdb} · {source.user}</FieldDescription>
+            {connection?.verified ? <Badge variant="success">连接通过</Badge> : null}
+          </div> : <FieldDescription>先在引擎设置保存一套本机 PDMS 连接。</FieldDescription>}
+          {choice === ORIGINAL_SOURCE && original?.connection_id ?
+            <FieldDescription>继续同步前，请选择可用连接，或在引擎设置中保存与原账号一致的连接。</FieldDescription> : null}
+        </Field>
+        {source ? <ProjectOptions source={source} onChange={value => setTemplate({
+          option_name: value.option_name ?? null, options: value.options ?? null,
+        })} /> : null}
       </>:null}
       <Field orientation="horizontal"><FieldLabel htmlFor="project-enabled">项目启用</FieldLabel><Switch id="project-enabled" checked={draft.enabled} onCheckedChange={enabled=>setDraft({...draft,enabled})}/></Field>
-    </FieldGroup><DialogFooter><Button variant="outline" type="button" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy||!draft.profile_id||(linked&&!source.project.trim())}>保存项目</Button></DialogFooter></form>
+    </FieldGroup><DialogFooter><Button variant="outline" type="button" disabled={busy} onClick={onClose}>取消</Button><Button disabled={busy||!draft.profile_id||(linked&&!source)}>保存项目</Button></DialogFooter></form>
   </DialogContent></Dialog>
 }

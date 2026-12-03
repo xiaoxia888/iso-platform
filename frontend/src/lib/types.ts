@@ -121,7 +121,9 @@ export type DrawingTask = DrawingTaskSummary & { pipelines: PipelineSummary[]; i
 export type PdmsTemplate = { id: string; name: string; size: number; profile_count: number }
 export type DrawingProfileDraft = { name: string; description: string; drawing_template: string; pdms_template_id?: string | null; rules: Rules; prefabrication?: PrefabricationSettings; component_numbering?:ComponentNumbering; enabled: boolean; revision?: number }
 export type DrawingProfile = DrawingProfileDraft & {id:string;revision:number;created_at:string;updated_at:string;deleted_at?:string;project_count?:number}
-export type ProjectDraft = {name:string;description:string;profile_id:string;pdms_source?:{project:string;mdb:string;user:string;options?:string|null;option_name?:string|null};enabled:boolean;revision?:number}
+export type PdmsIdentity = { project: string; mdb: string; user: string }
+export type PdmsSource = PdmsIdentity & { connection_id?: string; options?: string | null; option_name?: string | null }
+export type ProjectDraft = {name:string;description:string;profile_id:string;pdms_source?:PdmsSource|null;enabled:boolean;revision?:number}
 export type Project = ProjectDraft & {id:string;revision:number;created_at:string;updated_at:string;deleted_at?:string;profile_name:string;profile_revision:number;profile_enabled:boolean;prefabrication?:PrefabricationSettings;job_count?:number;task_count?:number;site_count?:number;zone_count?:number}
 export type InstalledPdmsProject = {code:string;name:string}
 export type PdmsSync = {status:'pending'|'syncing'|'synced'|'failed'|'incomplete';phase?:'queued'|'exporting'|'importing'|'locating'|'';batch_id?:string|null;error?:string;attempted_at?:string;finished_at?:string;last_synced_at?:string;available?:boolean;pages?:number;log_available?:boolean}
@@ -142,9 +144,20 @@ export type NativePage = PageData<NativeMaterial> & { unmapped: number; scoped_p
 export type CatalogueSync = { status: string; error?: string; report?: { count: number; added: number; updated: number; source: { catalogue_count: number; mdb?: string }; version: number } }
 export type Dimension = { dn: number; nps: string; od_mm: number; source: string; revision: number }
 export type ImportPreview = { id: string; count: number; pipelines: Record<string, number>; warnings: string[]; columns: string[]; rows: Record<string, string | number>[]; job_revision?: number; comparison?: { count: number; matched: number; inserted: number; model_only: number; errors: string[] } }
-export type EngineSettings = {
-  install: string; project: string; user: string; mdb: string; options: string; timeout_seconds: number
+export type EngineRuntime = { install: string; options: string; timeout_seconds: number }
+export type PdmsConnectionSummary = PdmsIdentity & { id: string; name: string }
+export type PdmsConnection = PdmsConnectionSummary & { password_configured: boolean; verified: boolean }
+export type PdmsConnectionDraft = PdmsIdentity & { id?: string; name: string; password: string }
+export type PdmsConnectionUsage = {
+  default_connection_id: string | null
+  projects: number
+  synced_pipelines: number
+  matching_connection_available: boolean
+  replacements: PdmsConnectionSummary[]
+}
+export type EngineSettings = EngineRuntime & PdmsIdentity & {
   password_configured: boolean; available: boolean; message: string
+  connections: PdmsConnection[]; default_connection_id: string | null
 }
 export const busyStatuses = new Set(['queued', 'parsing', 'drawing', 'restoring', 'rendering','classifying','segmenting','numbering'])
 export const kindLabels: Record<WeldKind, string> = { bw: '对接', sw: '承插', scw: '螺纹', olet: '支管台根部', seton: '开口焊', so: '平焊法兰', boss: '接管座根部', pad: '补强圈', tap: '其他管壁接口' }

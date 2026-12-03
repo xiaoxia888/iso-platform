@@ -1,4 +1,5 @@
 """Read the project's local PDMS environment without starting a model session."""
+from functools import lru_cache
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,55 @@ from app.engines.workspace import engine_workspace_root
 
 PROJECT_ROOT_VARIABLE = re.compile(r'([A-Z0-9]{3})000')
 PROJECT_CONFIGURATION = re.compile(r'[A-Z0-9]{3}000(?:ID)?')
+
+
+@lru_cache(maxsize=1)
+def registered_installations():
+    if os.name != 'nt':
+        return ()
+    import winreg
+
+    locations = []
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
+                                    access=winreg.KEY_READ | view) as programs:
+                    for index in range(winreg.QueryInfoKey(programs)[0]):
+                        try:
+                            with winreg.OpenKey(programs, winreg.EnumKey(programs, index)) as program:
+                                name, _ = winreg.QueryValueEx(program, 'DisplayName')
+                                if not re.search(r'\bAVEVA\s+(?:Plant|PDMS)\b', str(name), re.I):
+                                    continue
+                                folder, _ = winreg.QueryValueEx(program, 'InstallLocation')
+                                if folder:
+                                    locations.append(Path(folder))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    return tuple(dict.fromkeys(locations))
+
+
+def detect_installation():
+    from app.engines.pdms import validate_install
+
+    configured = os.environ.get('PDMS_INSTALL', '').strip().strip('"').rstrip(';')
+    if configured:
+        try:
+            return str(validate_install(configured))
+        except (InputError, OSError):
+            pass
+    candidates = set()
+    for folder in registered_installations():
+        try:
+            for path in (folder, *folder.glob('PDMS*')):
+                if (path/'pdms.bat').is_file():
+                    candidates.add(validate_install(path))
+        except (InputError, OSError):
+            continue
+    # Multiple local versions require an explicit choice in the workbench.
+    return str(next(iter(candidates))) if len(candidates) == 1 else ''
 
 
 def project_environment(install, variable=None):

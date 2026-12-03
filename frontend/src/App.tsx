@@ -113,7 +113,7 @@ export default function App() {
     <div className="app-content"><header className="topbar"><div className="breadcrumbs"><span>工作台</span><span>/</span><strong>{navigation.find(item => item.id === view)?.name}</strong></div><div className="engine-indicator"><Button size="icon-sm" variant="ghost" aria-label="打开引擎设置" onClick={() => setView('settings')}><Settings2 /></Button><Badge variant={configured ? 'success' : 'warning'}>{configured ? <CircleCheck data-icon="inline-start" /> : null}{configured ? 'PDMS 已配置' : '引擎未配置'}</Badge></div></header>
       <main className={view === 'workspace' ? 'workspace-page' : undefined}>
         {view === 'settings' ? <EngineSettings settings={settings} onSaved={setSettings} /> : null}
-        {view === 'projects' ? <ProjectsPage projects={projects} profiles={profiles} selected={projectId} onOpenPipeline={(id,row)=>{setProjectId(id);setView('workspace');void openPipeline(row)}} onSelect={id => { setProjectId(id); setView('workspace') }} onSaved={async () => { await reloadProjects(); await workspace.reload(); setTreeVersion(v=>v+1) }} /> : null}
+        {view === 'projects' ? <ProjectsPage projects={projects} profiles={profiles} settings={settings} selected={projectId} onOpenPipeline={(id,row)=>{setProjectId(id);setView('workspace');void openPipeline(row)}} onSelect={id => { setProjectId(id); setView('workspace') }} onSaved={async () => { await reloadProjects(); await workspace.reload(); setTreeVersion(v=>v+1) }} /> : null}
         {view === 'profiles' ? <ProfilesPage selected={project?.profile_id||''} templates={templates} onSaved={async()=>{await reloadProjects()}}/> : null}
         {view === 'materials' ? <MaterialsPage /> : null}
         {view === 'workspace' ? <>
@@ -138,7 +138,7 @@ export default function App() {
       else toast.success(`已导入 ${result.value.report.imported} 条管线${result.value.report.ignored?`，忽略 ${result.value.report.ignored} 个系统辅助文件`:''}。`)
       return true
     }} />
-    {creatingProject?<ProjectEditor onSaved={async value=>{await reloadProjects();setProjectId(value.id)}} profiles={profiles} onClose={()=>setCreatingProject(false)}/>:null}
+    {creatingProject?<ProjectEditor onSaved={async value=>{await reloadProjects();setProjectId(value.id)}} profiles={profiles} settings={settings} onClose={()=>setCreatingProject(false)}/>:null}
     {deletingPipeline?<DeletePipelineDialog pipeline={deletingPipeline} onClose={()=>setDeletingPipeline(null)} onDeleted={async row=>{await workspace.refreshPipelines(row.task_id);treeScope.toggle([row.id],false);if(row.id===job?.id){workspace.clearPipeline();if(zone)treeScope.pickZone(zone);else treeScope.pickProject();setZoneBrowsing(true)}setTreeVersion(v=>v+1)}}/>:null}
     {importReport?<ImportReportDialog report={importReport} onClose={()=>setImportReport(null)}/>:null}
     <Toaster theme="light" position="bottom-right" richColors />

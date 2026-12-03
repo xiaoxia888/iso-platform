@@ -14,7 +14,7 @@ from app.engines.pipe_cuts import pipe_cut_rows
 from app.engines.workspace import engine_workspace_root
 from app.services.locating import infer_hit_offset
 from app.services.paired_inputs import with_location_counts
-from app.services.pdms_templates import is_synced_idf, source_options_path, synchronized_options, synchronized_settings
+from app.services.pdms_templates import drawing_credentials, is_synced_idf, source_options_path, synchronized_options
 from app.services.plot_symbols import cross, native_weld_symbols
 from app.services.port_matching import compatible_symbol
 
@@ -229,11 +229,8 @@ def apply_recovery(job, welds):
             row.update(location=location, location_status='located', location_candidates=[location])
 
 
-def replay_settings(service, job, directory):
-    settings = dict(service.settings.value)
+def replay_settings(service, job, directory, settings):
     origin = job.get('source_origin') or {}
-    if origin.get('kind') == 'pdms':
-        settings.update({key: origin[key] for key in ('project', 'mdb', 'user') if origin.get(key)})
     digest = origin.get('options_sha256', '')
     data = None
     if len(digest) == 64 and all(char in '0123456789abcdef' for char in digest):
@@ -273,9 +270,8 @@ def recover_pipeline(service, job, on_start=None):
     if not targets:
         return False
     try:
-        settings = synchronized_settings(service.settings.value, job) if synchronized else service.settings.value
+        settings, password = drawing_credentials(service, job)
         validate_install(settings.get('install', ''))
-        password = service.settings.password()
     except (InputError, OSError):
         return False
     if not password:
@@ -294,7 +290,7 @@ def recover_pipeline(service, job, on_start=None):
                 if synchronized:
                     arguments.update(source_options=synchronized_options(service.store, job), locator_probe=True)
                 else:
-                    settings = replay_settings(service, job, directory)
+                    settings = replay_settings(service, job, directory, settings)
             except InputError as failure:
                 error = str(failure)
             else:

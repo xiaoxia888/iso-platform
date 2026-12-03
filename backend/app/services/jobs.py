@@ -22,7 +22,7 @@ from app.services.components.tables import COLUMNS
 from app.services.components.state import selection,job_unit
 from app.domain.weld_table import FIELDS, is_cross_line_supplement, local_weld_materials, table_cells
 from app.engines.catalogue import export_catalogue
-from app.engines.pdms import restore_idf, validate_connection
+from app.engines.pdms import restore_idf, validate_connection, validate_settings
 from app.engines.pipe_cuts import native_cuts_match, pipe_cut_rows
 from app.engines.weld_locators import needs_locator_update
 from app.engines.workspace import engine_workspace_root
@@ -52,7 +52,7 @@ from app.services.job_execution import restore_job, render_job
 from app.services.prefabrication import classify_job,classify_jobs,public_report,refresh_segments
 from app.services.annotations.catalog import project_objects
 from app.services.pdms_sync_state import recover_syncs
-from app.services.pdms_templates import is_synced_idf, migrate_template_files, synchronized_settings
+from app.services.pdms_templates import drawing_credentials, is_synced_idf, migrate_template_files
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
 ANALYSIS_VERSION = 'idf-connection-v16'
@@ -142,7 +142,7 @@ class Jobs:
             seed_configuration(self.store, initial_configuration)
         migrate_template_files(self.store)
         self.settings = Settings(self.store.root)
-        self.projects = Projects(self.store)
+        self.projects = Projects(self.store, self.settings)
         self.profiles = self.projects.profiles
         self.materials = Materials(self.store)
         self.imports = WeldImports(self.store)
@@ -590,13 +590,13 @@ class Jobs:
         validate_numbers([row for row in job['welds'] if row.get('number')], WeldRules.model_validate(job['rules']))
 
     def require_drawing_engine(self, job):
+        settings, password = drawing_credentials(self, job)
+        if not password:
+            raise InputError('请先在引擎设置中保存对应的 PDMS 连接和密码。')
         if is_synced_idf(job):
-            validate_connection(synchronized_settings(self.settings.value, job))
-            if self.settings.password():
-                return
-        elif self.settings.public()['available'] and self.settings.password():
-            return
-        raise InputError('请先在引擎设置中配置 PDMS 路径和登录信息。')
+            validate_connection(settings)
+        else:
+            validate_settings(settings)
 
     def needs_native(self, job):
         if job['mode'] != 'restore':
@@ -735,7 +735,7 @@ class Jobs:
         except Exception as error:
             message = str(error) if isinstance(error, (InputError, ValueError)) else f'任务运行失败：{type(error).__name__}'
             try:
-                secret = self.settings.password()
+                _, secret = drawing_credentials(self, job)
             except InputError:
                 secret = ''
             if secret:
@@ -759,10 +759,12 @@ class Jobs:
 
     def execute_catalogue(self, key):
         directory = None
+        secret = ''
         try:
             directory = engine_workspace_root()/'catalogues'/key
             self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'running','error':'','directory':str(directory)})
-            records,source=export_catalogue(self.settings.value,self.settings.password(),directory)
+            settings, secret = self.settings.credentials()
+            records,source=export_catalogue(settings,secret,directory)
             report=self.materials.merge_native(records,source)
             archived=self.store.root/'catalogues'/key
             archived.mkdir(parents=True,exist_ok=True)
@@ -770,7 +772,6 @@ class Jobs:
                 if (directory/name).is_file():shutil.copy2(directory/name,archived/name)
             self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'completed','error':'','directory':str(archived),'report':report})
         except Exception as error:
-            secret=self.settings.password()
             message=str(error) if isinstance(error,(InputError,ValueError)) else '材质同步失败：'+type(error).__name__
             self.store.put_entity('meta','catalogue-sync',{'id':key,'status':'failed','error':message.replace(secret,'[REDACTED]') if secret else message,'directory':str(directory or '')})
 
@@ -794,7 +795,7 @@ class Jobs:
             raise InputError('本任务尚未生成引擎日志。')
         text = path.read_text(encoding='utf-8')
         try:
-            secret = self.settings.password()
+            _, secret = drawing_credentials(self, job)
         except InputError:
             secret = ''
         return text.replace(secret, '[REDACTED]') if secret else text

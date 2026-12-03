@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -81,6 +83,28 @@ namespace PDMSIsoWorkbench
                 var webview = browser.CoreWebView2;
                 webview.Settings.AreDevToolsEnabled = false;
                 webview.NavigationStarting += (_, args) => args.Cancel = !IsLocalAddress(args.Uri, address);
+                webview.WebMessageReceived += (_, args) =>
+                {
+                    if (!IsLocalAddress(args.Source, address))
+                        return;
+                    const string request = "pick-pdms-folder:";
+                    string message;
+                    try { message = args.TryGetWebMessageAsString(); }
+                    catch (ArgumentException) { return; }
+                    if (message == null || !message.StartsWith(request, StringComparison.Ordinal) ||
+                        !Guid.TryParseExact(message.Substring(request.Length), "D", out var id))
+                        return;
+                    using (var picker = new FolderBrowserDialog
+                    {
+                        Description = "选择包含 pdms.bat 的 PDMS 安装目录",
+                        ShowNewFolderButton = false,
+                    })
+                    {
+                        var folder = picker.ShowDialog(this) == DialogResult.OK ? picker.SelectedPath : "";
+                        if (!closing)
+                            webview.PostWebMessageAsString($"pdms-folder:{id:D}:{folder}");
+                    }
+                };
                 webview.NewWindowRequested += (_, args) =>
                 {
                     args.Handled = true;
@@ -126,6 +150,12 @@ namespace PDMSIsoWorkbench
                 StandardErrorEncoding = Encoding.UTF8,
             };
             startInfo.EnvironmentVariables["PDMS_ISO_DATA"] = dataRoot;
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PDMS_INSTALL")))
+            {
+                var pdms = FindPdmsInstallation();
+                if (pdms != null)
+                    startInfo.EnvironmentVariables["PDMS_INSTALL"] = pdms;
+            }
 
             const string readyPrefix = "PDMS_ISO_PORT=";
             var ready = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -161,6 +191,47 @@ namespace PDMSIsoWorkbench
         {
             return Uri.TryCreate(target, UriKind.Absolute, out var uri) &&
                 uri.Scheme == address.Scheme && uri.Host == address.Host && uri.Port == address.Port;
+        }
+
+        private static string FindPdmsInstallation()
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null)
+                return null;
+            var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            object shell = null;
+            try
+            {
+                shell = Activator.CreateInstance(shellType);
+                foreach (var folder in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
+                {
+                    var shortcuts = Path.Combine(Environment.GetFolderPath(folder), "AVEVA Plant", "Design");
+                    if (!Directory.Exists(shortcuts))
+                        continue;
+                    foreach (var path in Directory.EnumerateFiles(shortcuts, "Isodraft.lnk", SearchOption.AllDirectories))
+                    {
+                        object shortcut = ((dynamic)shell).CreateShortcut(path);
+                        try
+                        {
+                            string target = ((dynamic)shortcut).TargetPath;
+                            if (string.Equals(Path.GetFileName(target), "pdms.bat", StringComparison.OrdinalIgnoreCase) && File.Exists(target))
+                                candidates.Add(Path.GetDirectoryName(target));
+                        }
+                        finally { if (shortcut != null) Marshal.ReleaseComObject(shortcut); }
+                    }
+                }
+            }
+            catch (Exception error) when (error is COMException || error is IOException || error is UnauthorizedAccessException)
+            {
+                return null;
+            }
+            finally { if (shell != null) Marshal.ReleaseComObject(shell); }
+            if (candidates.Count == 1)
+            {
+                foreach (var folder in candidates)
+                    return folder;
+            }
+            return null;
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)

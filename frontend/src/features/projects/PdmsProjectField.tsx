@@ -13,8 +13,10 @@ export function usePdmsProjects(installation: string | false = 'saved') {
     const loaded = (items: InstalledPdmsProject[]) => {
       if (!controller.signal.aborted) setCatalogue({ installation, items })
     }
-    void api.pdmsProjects(controller.signal).then(result => loaded(result.items)).catch(() => loaded([]))
-    return () => controller.abort()
+    const load = () => { void api.pdmsProjects(controller.signal, installation === 'saved' ? undefined : installation)
+      .then(result => loaded(result.items)).catch(() => loaded([])) }
+    const timer = window.setTimeout(load, installation === 'saved' ? 0 : 350)
+    return () => { window.clearTimeout(timer); controller.abort() }
   }, [installation])
   if (!installation) return []
   return catalogue?.installation === installation ? catalogue.items : null

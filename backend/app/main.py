@@ -8,11 +8,13 @@ from typing import Annotated
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from app.api.schemas import ClassificationBatch, EngineSettings, Revision, RuleUpdate, TemplateUpdate, WeldUpdate
+from app.api.schemas import ClassificationBatch, EngineSettings, PdmsConnectionDeletion, PdmsConnectionSettings, Revision, RuleUpdate, TemplateUpdate, WeldUpdate
 from app.domain.models import ConflictError, InputError
 from app.domain.file_names import pipeline_stem
 from app.identity import APP_TITLE, SERVICE_ID
@@ -85,6 +87,13 @@ def create_app(data_root=None, start_worker=True, frontend_root=None, *, initial
     async def conflict_error(request, error):
         return JSONResponse({'detail': str(error)}, status_code=409)
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request, error):
+        if request.url.path.startswith('/api/settings'):
+            details = [{key: item[key] for key in ('type', 'loc', 'msg')} for item in error.errors()]
+            return JSONResponse({'detail': details}, status_code=422)
+        return await request_validation_exception_handler(request, error)
+
     @app.middleware('http')
     async def local_origin(request: Request, call_next):
         origin = request.headers.get('origin')
@@ -108,6 +117,27 @@ def create_app(data_root=None, start_worker=True, frontend_root=None, *, initial
     @app.put('/api/settings')
     def update_settings(payload: EngineSettings, request: Request):
         return request.app.state.jobs.settings.update(payload.model_dump())
+
+    @app.put('/api/settings/connections')
+    def save_connection(payload: PdmsConnectionSettings, request: Request):
+        return request.app.state.jobs.settings.save_connection(payload.model_dump())
+
+    @app.post('/api/settings/connections/test')
+    def verify_connection(payload: PdmsConnectionSettings, request: Request):
+        return request.app.state.jobs.settings.verify_connection(payload.model_dump())
+
+    @app.put('/api/settings/connections/{connection_id}/default')
+    def set_default_connection(connection_id: str, request: Request):
+        return request.app.state.jobs.settings.set_default_connection(connection_id)
+
+    @app.get('/api/settings/connections/{connection_id}/usage')
+    def pdms_connection_usage(connection_id: str, request: Request):
+        jobs = request.app.state.jobs
+        return jobs.settings.connection_usage(connection_id, jobs.store)
+
+    @app.delete('/api/settings/connections/{connection_id}')
+    def delete_connection(connection_id: str, payload: PdmsConnectionDeletion, request: Request):
+        return request.app.state.jobs.settings.delete_connection(connection_id, **payload.model_dump())
 
     @app.get('/api/jobs')
     def list_jobs(request: Request):

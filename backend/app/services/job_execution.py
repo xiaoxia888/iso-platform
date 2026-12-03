@@ -18,7 +18,7 @@ from app.engines.idf_format import normalize_working_geometry
 from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
-from app.services.pdms_templates import is_synced_idf, synchronized_options, synchronized_settings
+from app.services.pdms_templates import drawing_credentials, is_synced_idf, synchronized_options
 from app.services.prefabrication import public_report
 from app.services.drawing_delivery import DELIVERY_FORMAT, write_delivery
 from app.services.cut_table import verified_printed_table
@@ -39,13 +39,12 @@ def restore_job(service, job, engine):
     engine_directory = engine_workspace_root()/job['id']/uuid.uuid4().hex
     job = service.store.mutate(job['id'], lambda row: row.update(engine_run_dir=str(engine_directory), engine_attempted=True))
     service.rebuild(job)
-    settings = service.settings.value
+    settings, password = drawing_credentials(service, job)
     options = {'template_id': job.get('drawing_template', 'source')}
     if is_synced_idf(job):
-        settings = synchronized_settings(settings, job)
         options.update(template_id='source', source_options=synchronized_options(service.store, job))
     _, audit = engine((directory/'source.idf').read_bytes(), job['name'], settings,
-                      service.settings.password(), engine_directory, welds=deepcopy(job['welds']), **options)
+                      password, engine_directory, welds=deepcopy(job['welds']), **options)
     audit['end_weld_ids'] = sorted(end_weld_ids(job))
     generated = directory/'generated'/engine_directory.name
     generated.mkdir(parents=True)

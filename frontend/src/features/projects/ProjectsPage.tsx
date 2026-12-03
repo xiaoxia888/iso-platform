@@ -9,7 +9,7 @@ import { PageControls } from '@/components/common/PageControls'
 import { TableMessage } from '@/components/common/TableMessage'
 import { usePageQuery } from '@/hooks/use-page-query'
 import { api } from '@/lib/api'
-import type { DrawingProfile, DrawingZone, TreePipeline, Project } from '@/lib/types'
+import type { DrawingProfile, DrawingZone, EngineSettings, TreePipeline, Project } from '@/lib/types'
 import { ProjectEditor } from './ProjectEditor'
 import { DrawingTreePanel } from '@/features/tree/DrawingTreePanel'
 import { Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription } from '@/components/ui/dialog'
@@ -17,9 +17,9 @@ import { DeletePipelineDialog } from '@/features/tree/DeletePipelineDialog'
 import { PdmsDialog } from './PdmsDialog'
 import { DeleteProjectDialog } from './DeleteProjectDialog'
 
-type Props = { projects: Project[]; profiles: DrawingProfile[]; selected: string; onSelect: (id: string) => void; onOpenPipeline:(projectId:string,row:TreePipeline)=>void; onSaved: (project: Project) => Promise<void> }
+type Props = { projects: Project[]; profiles: DrawingProfile[]; settings: EngineSettings | null; selected: string; onSelect: (id: string) => void; onOpenPipeline:(projectId:string,row:TreePipeline)=>void; onSaved: (project: Project) => Promise<void> }
 
-export function ProjectsPage({ projects, profiles, selected, onSelect, onOpenPipeline, onSaved }: Props) {
+export function ProjectsPage({ projects, profiles, settings, selected, onSelect, onOpenPipeline, onSaved }: Props) {
   const [pdms,setPdms]=useState<Project|null>(null)
   const [structure,setStructure]=useState<Project|null>(null)
   const [zone,setZone]=useState<DrawingZone|null>(null)
@@ -43,7 +43,7 @@ export function ProjectsPage({ projects, profiles, selected, onSelect, onOpenPip
       </TableBody></Table></div>
       <PageControls label="项目" total={data?.filtered || 0} page={data?.page || 1} limit={limit} loading={loading} onPage={setPage} onLimit={value => { setLimit(value); setPage(1) }} />
     </section>
-    {editing ? <ProjectEditor key={editing === 'new' ? 'new' : editing.id} project={editing === 'new' ? undefined : editing} profiles={profiles} onClose={() => setEditing(null)} onSaved={async value => { await onSaved(value); setSearch(''); setPage(1); setGeneration(current => current+1) }} /> : null}
+    {editing ? <ProjectEditor key={editing === 'new' ? 'new' : editing.id} project={editing === 'new' ? undefined : editing} profiles={profiles} settings={settings} onClose={() => setEditing(null)} onSaved={async value => { await onSaved(value); setSearch(''); setPage(1); setGeneration(current => current+1) }} /> : null}
     {structure?<Dialog open onOpenChange={open=>{if(!open){setStructure(null);setGeneration(v=>v+1)}}}><DialogContent className="structure-dialog"><DialogHeader><DialogTitle>{structure.name} · 目录</DialogTitle><DialogDescription>维护 SITE、ZONE 和管线。ZONE 默认作为管线单元号。</DialogDescription></DialogHeader><DrawingTreePanel projectId={structure.id} disabled={!structure.enabled||Boolean(structure.deleted_at)} zone={zone} selected="" version={String(treeVersion)} onZone={setZone} onOpen={row=>{onOpenPipeline(structure.id,row);setStructure(null)}} onRefresh={()=>setTreeVersion(v=>v+1)} onDeletePipeline={setDeletingPipeline} onZoneDeleted={()=>setZone(null)}/></DialogContent></Dialog>:null}
     {pdms?<PdmsDialog project={pdms} onClose={()=>setPdms(null)} onDone={async()=>{await onSaved(pdms);setTreeVersion(v=>v+1);setGeneration(v=>v+1)}}/>:null}
     {deletingPipeline?<DeletePipelineDialog pipeline={deletingPipeline} onClose={()=>setDeletingPipeline(null)} onDeleted={async()=>{setTreeVersion(v=>v+1);setGeneration(v=>v+1)}}/>:null}

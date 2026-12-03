@@ -9,7 +9,7 @@
 | 上传的 PDMS 出图选项文件 | `data/pdms-templates/` 中按模板 ID 保存的 `.met` 或 `.imp`，文件名和绑定记录在 SQLite | 同名上传替换该模板文件，已有出图配置继续引用原模板 ID。旧版模板在启动时迁入此目录 |
 | SITE、ZONE、项目的 PDMS 来源绑定 | `entities` 中的 `drawing-site`、`drawing-zone` 及 project 的 `pdms_source` | 保存项目结构和原生工程/MDB/用户/原生选项文件；同步管线另存原生引用、来源路径和三文件校验值 |
 | SITE／ZONE 目录及归属 | `entities`，kind=`drawing-site`／`drawing-zone` | 按项目维护，树只在结构变化后查询 |
-| PDMS 工程代码、MDB、用户绑定及管线原生引用 | 项目的 `pdms_source` 与管线的 `source_origin` | 支持跨工程来源追溯；三文件按原生配套文件模式保存，密码仍由本机加密凭据提供 |
+| PDMS 连接标识、工程、MDB、用户和管线原生引用 | 项目的 `pdms_source` 与管线的 `source_origin` | 保留同步时的工程身份和出图配置。出图时从本机连接读取凭据 |
 | 标准材质、CS／SS、术语、正则、明确材料编码 | `entities`，kind=`material` | 全平台共用、可查询编辑，带版本控制 |
 | PDMS 原生材料文本、目录关联、人工关联与复核状态 | `entities`，kind=`native-material` | 全局字典；重复同步保留人工关联 |
 | DN、英制和外径参考值 | `entities`，kind=`dimension` | 用户维护的结构化规格数据 |
@@ -23,8 +23,8 @@
 | 当前导入清单和元件表覆盖范围 | `jobs` 中 `imported_rows`／`weld_table_authoritative`／`component_table_overrides` | 重新解析或出图继续以导入行清单为准，按对象身份匹配导入行 |
 | 管线、焊口清单、手改编号、预制／安装分类、人工定位、运行状态、单管线结果索引 | SQLite `jobs`，`task_id` 指向所属批次 | 每条管线独立版本和出图状态，图纸与焊口表共用同一管线版本 |
 | 材质库版本、导入版本、同步状态、迁移标记 | `entities`，kind=`meta` | 控制业务版本与后台任务状态 |
-| 本机 PDMS 路径、项目／MDB 登录参数、超时 | `data/settings.json` | 属于运行环境配置，迁移机器后通常需要调整 |
-| PDMS 密码 | `settings.json` 内的 Windows DPAPI 加密数据，或环境变量 | 不保存明文；换机器或 Windows 用户后重新输入 |
+| 本机 PDMS 路径、引擎选项和已保存的连接 | `data/settings.json` | 连接按各自的工程、MDB 和用户保存，默认连接单独设置 |
+| PDMS 密码 | `settings.json` 中每条连接的 Windows DPAPI 加密数据 | 换机器或 Windows 用户后重新输入。旧配置仍支持 `PDMS_PASSWORD` |
 | 固定图框的 140 项引擎参数 | `backend/app/engines/profiles/standard-metric.json` | 随平台版本发布的固定引擎配置；项目使用哪个模板仍存数据库 |
 | `config/*.example.json` | 示例配置文件 | 供命令行和部署参考，页面维护的实际规则以数据库为准 |
 | 原始 IDF、PLT、HIT、PDF、导入 CSV | `data/jobs/`、`data/weld-imports/` | 保留原始文件，数据库保存业务关联与 SHA-256 |

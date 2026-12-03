@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 import time
 
 from app.domain.models import InputError
@@ -16,6 +17,7 @@ from app.engines.idf_format import arrange_pipe_start_supports, normalize_transf
 from app.engines.iso_options import isolated_options
 from app.engines.diagnostics import native_diagnostics, pdms_error
 from app.engines.component_locators import component_locators
+from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
 from app.services.bundles import pair_sheets
 
@@ -49,6 +51,24 @@ def validate_settings(settings):
     if not str(options).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(options)):
         raise InputError('PDMS 引擎路径必须使用不含宏特殊字符的英文路径。')
     return install, options
+
+
+def test_connection(settings, password):
+    """Require ISODRAFT to execute a macro after opening the chosen MDB."""
+    install = validate_connection(settings)
+    marker = 'PDMS_ISO_CONNECTION_OK'
+    with TemporaryDirectory(prefix='pdms_login_', dir=engine_workspace_root()) as temporary:
+        directory = Path(temporary)
+        macro = directory/'connection.mac'
+        macro.write_text(f'$P {marker}\nFINISH\n', encoding='ascii')
+        messages = directory/'scratch'/'mess'
+        try:
+            code, _ = run_batch(install, 'IsoDraft', settings, password, macro, directory)
+        except InputError as error:
+            raise pdms_error(str(error), append_engine_messages(directory, password, messages)) from error
+        log = append_engine_messages(directory, password, messages)
+        if code or marker not in {line.strip() for line in log.splitlines()}:
+            raise pdms_error('PDMS 连接未通过，请核对工程、MDB、用户、密码和 ISODRAFT 许可证。', log)
 
 
 def replace_text_record(lines, code, text):
