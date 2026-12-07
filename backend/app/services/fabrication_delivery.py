@@ -23,6 +23,7 @@ from app.services.job_execution import verified_native_cut_table
 from app.services.locating import locate_welds
 from app.services.material_table import DETAIL_COLUMNS
 from app.services.pdms_templates import drawing_credentials, read_template, synchronized_options
+from app.services.profiles import project_drawing_template
 
 
 INDEX_COLUMNS = ('SITE', 'ZONE', '管线号', '管段号', '现场焊口', '预制焊口', '页数', '文件', '说明')
@@ -72,7 +73,7 @@ def drawing_options(service, job, values):
     if profile_template:
         _, data = read_template(service.store, profile_template)
         return {'source_options': data}
-    return {'template_id': job.get('drawing_template', 'source')}
+    return {'template_id': project_drawing_template(job, project)}
 
 
 def drawn_piece_numbers(job):

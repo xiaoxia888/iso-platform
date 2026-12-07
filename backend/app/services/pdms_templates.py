@@ -26,13 +26,13 @@ def is_synced_idf(job):
     return origin.get('kind') == 'pdms' and origin.get('format') == 'idf'
 
 
-def drawing_credentials(service, job):
+def drawing_credentials(service, job, *, project=None):
     origin = job.get('source_origin') or {}
     if origin.get('kind') == 'pdms':
         settings, password = service.settings.credentials(origin)
         settings['install'] = settings['install'] or origin.get('engine_install', '')
         return settings, password
-    project = service.projects.get(job['project_id'], include_deleted=True)
+    project = project if project is not None else service.projects.get(job['project_id'], include_deleted=True)
     return service.settings.credentials(project.get('pdms_source'))
 
 

@@ -90,7 +90,7 @@ export const api = {
   pdmsTemplateFile: (id: string) => `/api/pdms-templates/${id}/file`,
   deletePdmsTemplate: (id: string) => request<{ deleted: boolean }>(`/pdms-templates/${id}`, { method: 'DELETE' }),
   deletePipeline:(row:import('./types').TreePipeline)=>request<{deleted:boolean}>(`/jobs/${row.id}`,json('DELETE',{revision:row.revision})),
-  profiles:()=>request<{items:import('./types').DrawingProfile[];templates:DrawingTemplate[]}>('/profiles'),
+  profiles:(signal?:AbortSignal)=>request<{items:import('./types').DrawingProfile[];templates:DrawingTemplate[]}>('/profiles',{signal}),
   profilePage:(search:string,status:string,page:number,limit:number,signal?:AbortSignal)=>request<PageData<import('./types').DrawingProfile>>(`/profiles?${new URLSearchParams({search,status,page:String(page),limit:String(limit)})}`,{signal}),
   saveProfile:(value:import('./types').DrawingProfileDraft,id?:string)=>request<import('./types').DrawingProfile>(`/profiles${id?'/'+id:''}`,json(id?'PUT':'POST',value)),
   deleteProfile:(profile:import('./types').DrawingProfile)=>request<import('./types').DrawingProfile>(`/profiles/${profile.id}`,json('DELETE',{revision:profile.revision})),
@@ -164,14 +164,13 @@ export const api = {
     return request<Job>(`/jobs/${job.id}/paired-inputs`,{method:'POST',body})
   },
   template: (job: Job, templateId: string) => request<Job>(`/jobs/${job.id}/template`, json('PUT', { revision: job.revision, template_id: templateId })),
-  projects: () => request<{ items: Project[]; templates: DrawingTemplate[] }>('/projects'),
+  projects: (signal?: AbortSignal) => request<{ items: Project[]; templates: DrawingTemplate[] }>('/projects', {signal}),
   projectPage: (search: string, status: string, page: number, limit: number, signal?: AbortSignal) => request<PageData<Project>>(`/projects?${new URLSearchParams({ search, status, page: String(page), limit: String(limit) })}`, { signal }),
   saveProject: (value: ProjectDraft, id?: string) => request<Project>(`/projects${id ? '/'+id : ''}`, json(id ? 'PUT' : 'POST', value)),
   deleteProject: async(project: Project) => {
     await requireCapability('project_deletion','permanent')
     return request<{id:string;deleted:boolean}>(`/projects/${project.id}`, json('DELETE', { revision: project.revision }))
   },
-  applyProject: (job: Job, projectId: string) => request<Job>(`/jobs/${job.id}/project`, json('PUT', { revision: job.revision, project_id: projectId })),
   checkMaterials: (job: Job) => request<Job>(`/jobs/${job.id}/material-check`, json('POST', { revision: job.revision })),
   materials: () => request<{ items: Material[]; version: number }>('/materials'),
   materialPage: (search: string, page: number, limit: number, signal?: AbortSignal) => request<PageData<Material> & { version: number }>(`/materials?${new URLSearchParams({ search, page: String(page), limit: String(limit) })}`, { signal }),

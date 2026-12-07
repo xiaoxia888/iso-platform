@@ -21,7 +21,9 @@ from app.services.paired_inputs import with_location_counts
 from app.services.pdms_templates import drawing_credentials, is_synced_idf, synchronized_options
 from app.services.prefabrication import public_report
 from app.services.drawing_delivery import DELIVERY_FORMAT, write_delivery
-from app.services.cut_table import verified_printed_table
+from app.services.cut_table import measured_pieces, verified_printed_table
+from app.services.idf_section_drawings import restore_sections
+from app.services.idf_sections import section_owners
 from app.services.paired_cut_drawing import (AUXILIARY_TABLE_WARNING, CUT_REVIEW_PREFIX,
                                             OLD_PAIRED_CUT_WARNING, build_paired_cut_edits)
 from app.services.paired_cut_table import add_unread_rows, read_cut_rows
@@ -34,17 +36,21 @@ def record_event(job, message):
     job['events'].append({'time': timestamp(), 'message': message})
 
 
-def restore_job(service, job, engine):
+def restore_job(service, job, engine, *, project=None):
     directory = service.store.directory(job['id'])
     engine_directory = engine_workspace_root()/job['id']/uuid.uuid4().hex
     job = service.store.mutate(job['id'], lambda row: row.update(engine_run_dir=str(engine_directory), engine_attempted=True))
     service.rebuild(job)
-    settings, password = drawing_credentials(service, job)
+    settings, password = drawing_credentials(service, job, project=project)
     options = {'template_id': job.get('drawing_template', 'source')}
     if is_synced_idf(job):
         options.update(template_id='source', source_options=synchronized_options(service.store, job))
-    _, audit = engine((directory/'source.idf').read_bytes(), job['name'], settings,
-                      password, engine_directory, welds=deepcopy(job['welds']), **options)
+    source = (directory/'source.idf').read_bytes()
+    if job.get('idf_sections'):
+        audit = restore_sections(source, parse_idf(source), job, engine, settings, password, engine_directory, options)
+    else:
+        _, audit = engine(source, job['name'], settings, password, engine_directory,
+                          welds=deepcopy(job['welds']), **options)
     audit['end_weld_ids'] = sorted(end_weld_ids(job))
     generated = directory/'generated'/engine_directory.name
     generated.mkdir(parents=True)
@@ -64,6 +70,14 @@ def restore_job(service, job, engine):
 
 def verified_native_cut_table(model, job, sheets):
     inch_bore = model.bore_unit == 'inch-sixteenths'
+    sections = job.get('idf_sections', [])
+    pages = job.get('engine_audit', {}).get('section_pages', {})
+    measured = []
+    if sections:
+        owners = section_owners(sections)
+        measured = [[] for _ in sections]
+        for row in measured_pieces(model, job):
+            measured[owners[row[0].part.id]].append(row)
 
     def read(sheet):
         try:
@@ -74,7 +88,17 @@ def verified_native_cut_table(model, job, sheets):
 
     def verify(readings):
         rows = [row.published(page) for page, group in readings.items() for row in group]
-        return verified_printed_table(model, job, rows)
+        if not sections:
+            return verified_printed_table(model, job, rows)
+        verified = []
+        for section, pieces in enumerate(measured, 1):
+            group = [row for row in rows if pages.get(str(row['page'])) == section]
+            if not group and not pieces:
+                continue
+            if not (matched := verified_printed_table(model, job, group, measured=pieces)):
+                return []
+            verified.extend(matched)
+        return verified
 
     pdf_rows = {sheet.number: read(sheet) for sheet in sheets}
     verified = verify(pdf_rows)
@@ -127,7 +151,7 @@ def render_job(service, job, renderer):
             job['warnings'].append(AUXILIARY_TABLE_WARNING)
             record_event(job, AUXILIARY_TABLE_WARNING)
         printed_rows = verified_printed_table(model, job, printed_rows) if printed_rows else []
-    elif cut_rows and native_cuts_match(job):
+    elif (cut_rows or job.get('idf_sections')) and native_cuts_match(job):
         printed_rows = verified_native_cut_table(model, job, sheets)
     if cut_rows and not cut_review and not printed_rows:
         job['warnings'].append(CUT_TABLE_REVIEW)

@@ -66,6 +66,8 @@ def health(job, annotations=None):
         state, label, reason = 'pending', '待出图', ''
     else:
         state, label, reason = 'ok', '正常', ''
+    if (sections := job.get('idf_section_count') or 0) > 1:
+        reason = '；'.join(filter(None, (reason, f'已识别 {sections} 个连通段')))
     return {'state':state,'label':label,'reason':reason,'issues':annotations.get('issue_objects',0),
             'material_issues':issues,'status':status,'updated_at':job.get('updated_at','')}
 
@@ -75,7 +77,7 @@ def scope_page(service, scope, search='', state='', page=1, limit=20):
     if not ids:return {'items':[],'job_ids':[],'total':0,'filtered':0,'page':1,'pages':1,'limit':limit,'summary':dict.fromkeys(['total','ok','review','error','pending'],0)}
     placeholders=','.join('?' for _ in ids)
     # Project only the fields needed by the overview; thousands of welds stay in SQLite.
-    fields=('id','name','task_id','source_path','status','revision','zone_id','site_id','hierarchy','error','updated_at','segmentation','result','summary','paired_input','weld_numbering')
+    fields=('id','name','task_id','source_path','status','revision','zone_id','site_id','hierarchy','error','updated_at','segmentation','result','summary','paired_input','weld_numbering','idf_section_count')
     def field_value(key):
         if key=='weld_numbering':return "json_object('pending',json_extract(j.payload,'$.weld_numbering.pending'),'enabled',json_extract(j.payload,'$.weld_numbering.enabled'))"
         if key=='segmentation':

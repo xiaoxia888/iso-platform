@@ -40,7 +40,7 @@ from app.services.materials import Materials
 from app.services.material_numbering import bind_material_numbers
 from app.services.material_pieces import material_pieces
 from app.services.projects import Projects
-from app.services.profiles import profile_snapshot
+from app.services.profiles import profile_changed, profile_snapshot, project_drawing_template
 from app.services.weld_imports import WeldImports, reconcile, overlay_imported_fields
 from app.services.weld_details import enrich_welds
 from app.services.weld_checks import branch_location_conflicts
@@ -49,9 +49,11 @@ from app.services.paired_inputs import paired_input_report,paired_input_warnings
 from app.services.paired_files import staged_paired_files, restore_source_underlay
 from app.services.paired_weld_recovery import apply_recovery, recover_pipeline
 from app.services.job_execution import restore_job, render_job
+from app.services.idf_sections import find_sections
+from app.services.idf_section_drawings import locate_sections
 from app.services.prefabrication import classify_job,classify_jobs,public_report,refresh_segments
 from app.services.annotations.catalog import project_objects
-from app.services.pdms_sync_state import recover_syncs
+from app.services.pdms_sync_state import disconnected_source_error, recover_syncs
 from app.services.pdms_templates import drawing_credentials, is_synced_idf, migrate_template_files
 
 BUSY = {'queued', 'parsing', 'restoring', 'rendering', 'classifying', 'segmenting', 'numbering'}
@@ -60,6 +62,13 @@ ANALYSIS_VERSION = 'idf-connection-v16'
 
 def event(job, text):
     job['events'] = (job.get('events', [])+[{'time': timestamp(), 'message': text}])[-100:]
+
+
+def record_idf_sections(job, model):
+    sections = find_sections(model)
+    job.update(idf_sections=sections, idf_section_count=len(sections))
+    if sections:
+        event(job, f'已识别 {len(sections)} 个连通段，生成图纸时会分别出图。')
 
 
 def display_event(message):
@@ -79,7 +88,7 @@ def require_idle(job, revision=None):
 
 
 def public_job(job, detail=True):
-    result = {key: value for key, value in job.items() if key not in {'bundle_dir', 'artifact_dir', 'engine_run_dir', 'imported_rows','component_objects','native_source_bundle_dir','component_table_overrides','weld_location_recovery','material_piece_numbers'}}
+    result = {key: value for key, value in job.items() if key not in {'bundle_dir', 'artifact_dir', 'engine_run_dir', 'imported_rows','component_objects','native_source_bundle_dir','component_table_overrides','weld_location_recovery','material_piece_numbers','idf_sections'}}
     result['component_imports']={kind:{'count':len(value['rows']),'filename':value['filename']} for kind,value in job.get('component_table_overrides',{}).items()}
     numbered=sum(bool(row.get('number')) for row in job.get('welds',[]))
     result['weld_numbering']={**job.get('weld_numbering',{'enabled':True}), 'numbered':numbered,
@@ -154,6 +163,17 @@ class Jobs:
         if sync.get('status') in {'queued','running'}:
             self.store.put_entity('meta', 'catalogue-sync', dict(sync,status='interrupted',error='服务重启中断了材质同步，请重试。'))
         for job in self.store.list():
+            if source_error := disconnected_source_error(job.get('source_origin')):
+                if job['status'] != 'failed' or job.get('error') != source_error or job.get('bundle_dir'):
+                    job.update(status='failed', error=source_error, pages=[], result=None, artifacts=[], artifact_dir='',
+                               bundle_dir='', generated_inputs=[], engine_audit={})
+                    job['summary']['pages'] = 0
+                    job.pop('idf_sections', None)
+                    job.pop('idf_section_count', None)
+                    job['revision'] += 1
+                    event(job, source_error)
+                    self.store.save(job)
+                continue
             try:
                 if restore_source_underlay(self,job):self.store.save(job)
             except (InputError,OSError):
@@ -244,6 +264,8 @@ class Jobs:
         return job, model
 
     def load_model(self, job):
+        if error := disconnected_source_error(job.get('source_origin')):
+            raise InputError(error)
         directory = self.store.directory(job['id'])
         model = parse_idf((directory/'source.idf').read_bytes())
         engine_audit = job.get('engine_audit', {})
@@ -309,6 +331,14 @@ class Jobs:
         job['rules'] = rules.model_dump()
         discard_unconfirmed_automatic_ends(job)
         model, sheets = self.load(job, model=model)
+        audit = job.get('engine_audit', {})
+        if job['mode'] == 'restore' and not is_synced_idf(job) and 'idf_sections' not in job:
+            record_idf_sections(job, model)
+        if sheets and job.get('idf_sections') and not audit.get('section_pages'):
+            sheets, audit = [], {}
+            job.update(bundle_dir='', generated_inputs=[], engine_audit=audit)
+            for row in [*job['welds'], *job.get('component_objects', [])]:
+                row.update(location=None, location_status='unresolved', location_candidates=[])
         resolver = material_resolver or self.materials.resolver()
         cuts = job.get('segmentation', {}).get('cuts', pipe_cut_rows(job['welds']))
         welds, warnings = build_welds(model, rules, job['welds'], resolver=resolver, split_plan=cuts,
@@ -319,7 +349,7 @@ class Jobs:
             job['end_weld_report'].update(added=len(boundaries), suppressed=len(welds) - len(unique_welds),
                                           reused=sum(record.get('reused', False) for record in boundaries))
         welds = unique_welds
-        warnings.extend(job.get('engine_audit', {}).get('warnings', []))
+        warnings.extend(audit.get('warnings', []))
         warnings.extend(job.get('source_warnings', []))
         warnings.extend(job.get('reimport_warnings', []))
         job['table_errors'], job['import_comparison'] = [], None
@@ -334,10 +364,6 @@ class Jobs:
             bind_material_numbers(welds, material_pieces(model, welds, cuts=cuts), numbers)
         job['material_issues'] = []
         job['material_revision'] = resolver.version
-        support_points = support_controls(model, sheets) if sheets else []
-        if sheets:
-            locate_welds(model, sheets, welds, job.get('engine_audit', {}).get('weld_references', {}), support_points=support_points)
-        apply_recovery(job, welds)
         if 'component_selection' not in job:
             # Earlier versions assigned all auto numbers during extraction.
             for row in job.get('component_objects',[]):
@@ -347,8 +373,16 @@ class Jobs:
                    active_types=[k for k,v in job['component_selection'].items() if v],renumber_types=renumber_types,unit_no=job_unit(job))
         from app.services.components.imports import apply_overrides
         job['component_objects']=apply_overrides(job,objects)
-        if sheets:locate_objects(model,sheets,job['component_objects'],job.get('engine_audit'),support_points=support_points)
-        unanchored = set(job.get('engine_audit', {}).get('unanchored_welds', []))
+        section_pages = audit.get('section_pages', {})
+        if sheets:
+            if section_pages:
+                locate_sections(model, sheets, welds, job['component_objects'], job['idf_sections'], audit)
+            else:
+                support_points = support_controls(model, sheets)
+                locate_welds(model, sheets, welds, audit.get('weld_references'), support_points=support_points)
+                locate_objects(model, sheets, job['component_objects'], audit, support_points=support_points)
+        apply_recovery(job, welds)
+        unanchored = set(audit.get('unanchored_welds', []))
         if unanchored:
             numbers = [row['number'] for row in welds if row['weld_id'] in unanchored]
             warnings.append('部分焊口缺少可靠的原生定位上下文，请复核图上位置：'+'、'.join(numbers[:12]))
@@ -360,6 +394,9 @@ class Jobs:
         job.setdefault('weld_numbering',{'enabled':True})['pending']=sum(not row.get('number') for row in welds)
         job['pages'] = [{'number': sheet.number, 'stem': sheet.stem, 'width_mm': sheet.plot.width_mm,
                          'height_mm': sheet.plot.height_mm, 'hit_count': len(sheet.hits)} for sheet in sheets]
+        for page in job['pages']:
+            if section := section_pages.get(str(page['number'])):
+                page['section'] = section
         job['summary'] = {'components': len(model.components), 'welds': len(welds), 'pages': len(sheets),
                           'located': sum(bool(row['location']) for row in welds),
                           'unclassified': sum(row['classification'] == 'unknown' for row in welds)}
@@ -371,7 +408,13 @@ class Jobs:
     def ensure_current_analysis(self, job):
         """Upgrade old cached topology once; keep frozen rules, cuts and edits."""
         changed = discard_unconfirmed_automatic_ends(job)
-        if not changed and job.get('analysis_version') == ANALYSIS_VERSION:return
+        needs_sections = job['mode'] == 'restore' and not is_synced_idf(job) and 'idf_sections' not in job
+        if not changed and job.get('analysis_version') == ANALYSIS_VERSION:
+            if not needs_sections:
+                return
+            record_idf_sections(job, self.load_model(job))
+            if not job['idf_sections']:
+                return True
         self.rebuild(job)
         job['revision'] += 1
         event(job,'已更新管线连接与图纸定位信息，保留当前配置、分段方案及人工修改。')
@@ -380,6 +423,33 @@ class Jobs:
     def number_welds_batch(self,job_ids,progress=None):
         from app.services.weld_numbering import number_jobs
         return number_jobs(self,job_ids,progress)
+
+    def set_project_configuration(self, job, project, *, reset_overrides=False):
+        template = project_drawing_template(job, project, reset_override=reset_overrides)
+        layout_changed = template != job.get('drawing_template', 'source')
+        if reset_overrides:
+            job.update(rules_overridden=False, drawing_template_overridden=False)
+        if not job.get('rules_overridden'):
+            job['rules'] = deepcopy(project['rules'])
+        job.update(project_id=project['id'], project_name=project['name'], project_revision=project['revision'],
+                   drawing_template=template, prefabrication=deepcopy(project['prefabrication']),
+                   component_numbering=deepcopy(project.get('component_numbering', {})), **profile_snapshot(project))
+        if layout_changed:
+            job.update(bundle_dir='', generated_inputs=[], engine_audit={})
+            for row in [*job['welds'], *job.get('component_objects', [])]:
+                row.update(location=None, location_status='unresolved', location_candidates=[])
+
+    def refresh_draw_configuration(self, job, project):
+        if not project['enabled'] or not project['profile_enabled'] or project.get('profile_deleted'):
+            raise InputError('项目或出图配置未启用，无法生成图纸。')
+        if not profile_changed(job, project) and job.get('project_revision') == project['revision']:
+            return False
+        self.set_project_configuration(job, project)
+        self.rebuild(job)
+        self.refresh_native_if_needed(job)
+        job['revision'] += 1
+        event(job, f'本次出图已读取项目最新配置「{project["profile_name"]}」。')
+        return True
 
     def apply_project(self, job_id, project_id, revision):
         project = self.projects.get(project_id)
@@ -390,15 +460,9 @@ class Jobs:
                 DrawingTree(self.store,self.projects).binding(job['zone_id'],project_id)
             if not project['enabled']:
                 raise InputError('该项目已停用。')
-            template = project['drawing_template'] if job['mode']=='restore' and not is_synced_idf(job) else 'source'
-            layout_changed = template != job.get('drawing_template','source')
-            job.update(project_id=project['id'], project_name=project['name'], project_revision=project['revision'],
-                       rules=deepcopy(project['rules']),rules_overridden=False, drawing_template=template,
-                       component_numbering=deepcopy(project.get('component_numbering',{})),**profile_snapshot(project))
+            self.set_project_configuration(job, project, reset_overrides=True)
             if job['mode']=='restore':
                 job.update(bundle_dir='', generated_inputs=[], engine_audit={})
-            if layout_changed:
-                for row in [*job['welds'],*job.get('component_objects',[])]:row.update(location=None,location_status='unresolved')
             self.rebuild(job)
             job['revision']+=1
             job.update(status='ready' if job['pages'] else 'needs_engine',error='')
@@ -483,7 +547,8 @@ class Jobs:
                 raise InputError('PDMS 同步管线沿用同步时的工程出图配置。更换模板后请重新同步。')
             if job['mode'] != 'restore':
                 raise InputError('配套 PLT／HIT 已完成排版；请以单 IDF 模式创建任务，再选择模板重新还原。')
-            job.update(drawing_template=template_id, bundle_dir='', generated_inputs=[], engine_audit={})
+            job.update(drawing_template=template_id, drawing_template_overridden=True,
+                       bundle_dir='', generated_inputs=[], engine_audit={})
             # Paper locations belong to the previous layout; classifications are model based.
             for weld in [*job['welds'],*job.get('component_objects',[])]:
                 weld['location'], weld['location_status'] = None, 'unresolved'
@@ -585,6 +650,8 @@ class Jobs:
         return public_job(job)
 
     def require_materials(self, job):
+        if error := disconnected_source_error(job.get('source_origin')):
+            raise InputError(error)
         if job.get('table_errors'):
             raise InputError('导入焊口表尚未通过校验：'+'；'.join(job['table_errors'][:8]))
         validate_numbers([row for row in job['welds'] if row.get('number')], WeldRules.model_validate(job['rules']))
@@ -613,13 +680,7 @@ class Jobs:
     def parse_current(self, job):
         project = self.projects.get(job['project_id'], include_deleted=True)
         if project['enabled'] and not project.get('deleted_at'):
-            template = project['drawing_template'] if job['mode'] == 'restore' and not is_synced_idf(job) else 'source'
-            if template != job.get('drawing_template', 'source'):
-                job.update(bundle_dir='', generated_inputs=[], engine_audit={})
-                for row in [*job['welds'],*job.get('component_objects',[])]:row.update(location=None, location_status='unresolved')
-            job.update(rules=deepcopy(project['rules']), drawing_template=template,
-                       component_numbering=deepcopy(project.get('component_numbering',{})),
-                       project_name=project['name'], project_revision=project['revision'],**profile_snapshot(project))
+            self.set_project_configuration(job, project, reset_overrides=True)
         self.rebuild(job)
         self.refresh_native_if_needed(job)
         return job
@@ -702,7 +763,7 @@ class Jobs:
         self.store.save_many(originals)
         self.store.save_many(self.calculate_classifications(originals,isolate_failures=isolate_failures))
 
-    def execute(self, job_id, action):
+    def execute(self, job_id, action, *, project=None):
         try:
             def begin(job):
                 job['status'] = 'parsing' if action == 'parse' else 'classifying' if action == 'classify' else 'restoring' if action == 'restore' else 'rendering'
@@ -711,6 +772,10 @@ class Jobs:
                 event(job, '正在解析 IDF。' if action == 'parse' else '正在划分预制／安装口。' if action == 'classify' else '正在生成图纸。')
             self.store.mutate(job_id, begin)
             job = self.store.get(job_id)
+            if action in {'draw', 'restore'}:
+                project = project or self.projects.get(job['project_id'])
+                if self.refresh_draw_configuration(job, project):
+                    self.store.save(job)
             if action in {'draw','render'} and self.ensure_current_analysis(job):self.store.save(job)
             if action == 'parse':
                 self.parse_current(job)
@@ -724,7 +789,7 @@ class Jobs:
             else:
                 self.require_materials(job)
                 if action == 'restore' or (action == 'draw' and self.needs_native(job)):
-                    job = restore_job(self, job, restore_idf)
+                    job = restore_job(self, job, restore_idf, project=project)
                 if action != 'restore':
                     if recover_pipeline(self, job):
                         self.store.save(job)

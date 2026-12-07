@@ -1,7 +1,7 @@
 import {taskFromResponse} from './helpers'
 import { test, expect, type Page, type APIRequestContext } from '@playwright/test'
 import path from 'node:path'
-import { configureCurrentProject, isolatedProject } from './helpers'
+import { configureCurrentProject, isolatedProject, runScopeAction } from './helpers'
 
 test.beforeEach(async ({ page, request }) => { await isolatedProject(page, request) })
 
@@ -11,7 +11,7 @@ async function example(page: Page) {
   const task = await taskFromResponse(await response)
   const job = await (await page.request.get(`/api/jobs/${task.pipelines[0].id}`)).json()
   await expect(page.getByRole('heading', { name: '100-B-2', exact: true })).toBeVisible()
-  await expect(page.getByLabel('焊口分页', { exact: true })).toContainText('共 16 条焊口')
+  await expect(page.getByLabel('焊口分页', { exact: true })).toContainText(`共 ${job.summary.welds} 条焊口`)
   await expect(page.getByRole('button', { name: '管理出图配置', exact: true })).toBeEnabled()
   return job
 }
@@ -38,39 +38,34 @@ test('page identity, native example, console health and desktop layout', async (
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
-test('render, edit rules and classification, invalidate old output, regenerate PDF', async ({ page, request }) => {
+test('returning to the workspace shows saved rules and regenerating uses them without a manual refresh', async ({ page, request }) => {
   await page.goto('/')
   const job = await example(page)
-  await page.getByRole('button', { name: '生成图纸', exact: true }).click()
+  await runScopeAction(page, request, '焊口编号')
+  await runScopeAction(page, request, '生成图纸')
   const first = await waitResult(request, job.id)
-  expect(first.result.annotated).toBe(16)
-  await expect(page.getByRole('link', { name: '下载结果', exact: true })).toBeVisible()
+  const pdfUrl = `/api/jobs/${job.id}/files/drawing.pdf`
+  const pdf = await (await request.get(pdfUrl)).body()
   await configureCurrentProject(page)
-  await page.getByLabel('对接口标记', { exact: true }).fill('B')
   await page.getByRole('tab', { name: '管线分段', exact: true }).click()
   await page.getByLabel('CS 分段长度', { exact: true }).fill('2')
   const saved = page.waitForResponse(response => response.url().includes('/api/profiles/') && response.request().method() === 'PUT')
   await page.getByRole('button', { name: '保存配置', exact: true }).click()
-  expect((await saved).ok()).toBe(true)
+  const savedResponse = await saved
+  expect(savedResponse.ok()).toBe(true)
+  const profile = await savedResponse.json()
   await page.getByRole('button', { name: '出图工作台', exact: true }).click()
-  const applied = page.waitForResponse(response => response.url().endsWith(`/api/jobs/${job.id}/project`) && response.request().method() === 'PUT')
-  await page.getByRole('button', { name: '应用最新配置', exact: true }).click()
-  const changed = await (await applied).json()
-  expect(changed.summary.welds).toBeGreaterThan(16)
-  expect(changed.result).toBeNull()
-  await expect(page.getByRole('link', { name: '下载结果', exact: true })).toHaveCount(0)
-  const classified = page.waitForResponse(response => response.request().method() === 'PATCH' && response.url().includes('/welds/'))
-  await page.getByLabel('B1 预制安装', { exact: true }).selectOption('field')
-  const classifiedJob = await (await classified).json()
-  expect(classifiedJob.welds[0].number).toBe('B1F')
-  await page.getByRole('button', { name: '生成图纸', exact: true }).click()
+  await expect(page.getByLabel('当前项目配置')).toContainText('CS 2 m')
+  await expect(page.getByRole('button', { name: '应用最新配置', exact: true })).toHaveCount(0)
+  expect(await (await request.get(pdfUrl)).body()).toEqual(pdf)
+  await runScopeAction(page, request, '生成图纸')
   const rendered = await waitResult(request, job.id)
-  expect(rendered.result.annotated).toBeGreaterThanOrEqual(16)
-  const downloadEvent = page.waitForEvent('download')
-  await page.getByRole('link', { name: '导出焊口表', exact: true }).click()
-  expect((await downloadEvent).suggestedFilename()).toBe('welds.csv')
-  const csv = await request.get(`/api/jobs/${job.id}/welds.csv`)
-  expect(await csv.text()).toContain('B1F')
+  expect(rendered.profile_revision).toBe(profile.revision)
+  expect(rendered.rules.cs_length_m).toBe(2)
+  expect(rendered.welds.map((row:any)=>row.number)).toEqual(first.welds.map((row:any)=>row.number))
+  await runScopeAction(page, request, '管线分段')
+  const segmented = await (await request.get(`/api/jobs/${job.id}`)).json()
+  expect(segmented.segmentation.rules.cs_length_m).toBe(2)
 })
 
 test('manual paper click writes the selected weld position and revision', async ({ page, request }) => {

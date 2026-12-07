@@ -50,10 +50,12 @@ export type Rules = {
 export type Job = {
   id: string; name: string; mode: 'paired' | 'restore'; status: string; revision: number
   source_origin?: {kind:'pdms';format?:string;project:string;mdb:string;options_file?:string;bundle?:{pages?:number;files:{name:string;size:number;sha256:string}[]}}
+  idf_section_count?:number
   pipe_cuts?:{count:number;native:boolean;pending:boolean;verified_table?:boolean;located?:number;unlocated?:number}
   segmentation?:{status:string;material_version?:number;checked_at?:string;issue_count:number}
   task_id?: string; source_path?: string
   drawing_template: string
+  drawing_template_overridden?:boolean
   project_id: string; project_name: string; project_revision: number
   profile_id:string;profile_name:string;profile_revision:number
   material_revision?: number
@@ -78,7 +80,7 @@ export type Job = {
   weld_columns: string[]
   drawing_templates: { id: string; name: string; description: string; version: number }[]
   created_at: string; updated_at: string; rules: Rules; welds: Weld[]
-  pages: { number: number; stem: string; width_mm: number; height_mm: number; hit_count: number }[]
+  pages: { number: number; stem: string; width_mm: number; height_mm: number; hit_count: number; section?:number }[]
   inputs: { name: string; size: number; sha256: string }[]
   generated_inputs?: { name: string; size: number; sha256: string }[]
   artifacts: string[]; warnings: string[]; error: string
@@ -124,7 +126,7 @@ export type DrawingProfile = DrawingProfileDraft & {id:string;revision:number;cr
 export type PdmsIdentity = { project: string; mdb: string; user: string }
 export type PdmsSource = PdmsIdentity & { connection_id?: string; options?: string | null; option_name?: string | null }
 export type ProjectDraft = {name:string;description:string;profile_id:string;pdms_source?:PdmsSource|null;enabled:boolean;revision?:number}
-export type Project = ProjectDraft & {id:string;revision:number;created_at:string;updated_at:string;deleted_at?:string;profile_name:string;profile_revision:number;profile_enabled:boolean;prefabrication?:PrefabricationSettings;job_count?:number;task_count?:number;site_count?:number;zone_count?:number}
+export type Project = ProjectDraft & {id:string;revision:number;created_at:string;updated_at:string;deleted_at?:string;profile_name:string;profile_revision:number;profile_enabled:boolean;drawing_template?:string;rules?:Rules;prefabrication?:PrefabricationSettings;job_count?:number;task_count?:number;site_count?:number;zone_count?:number}
 export type InstalledPdmsProject = {code:string;name:string}
 export type PdmsSync = {status:'pending'|'syncing'|'synced'|'failed'|'incomplete';phase?:'queued'|'exporting'|'importing'|'locating'|'';batch_id?:string|null;error?:string;attempted_at?:string;finished_at?:string;last_synced_at?:string;available?:boolean;pages?:number;log_available?:boolean}
 export type PdmsDiscipline = 'piping' | 'cable_tray' | 'hvac' | 'electrical' | 'mixed' | 'unknown'

@@ -28,9 +28,12 @@ def cut_table_rows(service, jobs, *, include_pipeline=False):
                 pass
         if cut_result.get('verified_table') and (printed := report.get('table_rows')):
             for row in printed:
+                remark = row['remark']
+                if job.get('idf_sections'):
+                    remark = ' · '.join(filter(None, (f'第 {row["page"]} 页', remark)))
                 yield {'id': stable_id(job['id'], row['page'], row['piece']),
                        'cells': {**context, '件号': row['piece'], '切割长度(mm)': row['length_mm'],
-                                 'DN(mm)': row['dn_mm'], '备注': row['remark']}}
+                                 'DN(mm)': row['dn_mm'], '备注': remark}}
             continue
         try:
             model = service.load_model(job)
@@ -74,11 +77,11 @@ def measured_pieces(model, job, *, pieces=None):
         yield piece, dn_mm(piece.part.bore, model.bore_unit), remark
 
 
-def verified_printed_table(model, job, rows):
+def verified_printed_table(model, job, rows, *, measured=None):
     """Check the delivered table against the physical cut inventory before linking it."""
     if not rows or len({(row['page'], row['piece']) for row in rows}) != len(rows):
         return []
-    measured = list(measured_pieces(model, job))
+    measured = list(measured_pieces(model, job) if measured is None else measured)
     if len(measured) != len(rows):
         return []
     if Counter(bore for _, bore, _ in measured) != Counter(row['dn_mm'] for row in rows):

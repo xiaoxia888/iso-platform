@@ -55,7 +55,7 @@ export function DrawingPreview({ job, selectedWeld, viewTarget,disabled, onCance
   }
   const points=new Map<string,PlotTarget>([...job.welds,...components,...(highlighted?[highlighted]:[])].map(row=>[row.weld_id,row]))
   return <div className="preview">
-    <div className="preview-toolbar"><NativeSelect aria-label="图页" size="sm" value={page.number} onChange={event => setPageNumber(Number(event.target.value))}>{job.pages.map(page => <NativeSelectOption key={page.number} value={page.number}>第 {page.number} 页</NativeSelectOption>)}</NativeSelect>
+    <div className="preview-toolbar"><NativeSelect aria-label="图页" size="sm" value={page.number} onChange={event => setPageNumber(Number(event.target.value))}>{job.pages.map(page => <NativeSelectOption key={page.number} value={page.number}>{`第 ${page.number} 页${page.section ? ` · 连通段 ${page.section}` : ''}`}</NativeSelectOption>)}</NativeSelect>
       <NativeSelect aria-label="预览内容" size="sm" value={annotated ? 'annotated' : 'native'} disabled={Boolean(selectedWeld)} onChange={event => setAnnotated(event.target.value === 'annotated')}><NativeSelectOption value="native">原始图纸</NativeSelectOption><NativeSelectOption value="annotated" disabled={!hasAnnotated}>已标注图纸</NativeSelectOption></NativeSelect>
       <Button variant="ghost" size="icon-sm" aria-label="缩小图纸" disabled={zoom <= 1} onClick={() => setZoom(value => Math.max(1, value-.25))}><ZoomOut /></Button><Button variant="ghost" size="icon-sm" aria-label="放大图纸" disabled={zoom >= 3} onClick={() => setZoom(value => Math.min(3, value+.25))}><ZoomIn /></Button>
       {job.result ? <Button size="sm" variant="outline" asChild><a href={api.file(job, 'drawing.pdf')} download title="下载整条管线 PDF"><Download data-icon="inline-start" />PDF</a></Button> : null}

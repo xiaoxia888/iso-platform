@@ -30,6 +30,11 @@ class NativeBundleTests(TestCase):
             native_files(root)
             with (root/'engine.log').open('a',encoding='utf-8') as output:output.write('(33:177) Cannot get DETAIL info. on SPCOMPONENT /RDUCT/DFC\n')
             with self.assertRaisesRegex(InputError,'DETAIL'):collect_bundle(root,'/TEST')
+            native_files(root)
+            with (root/'engine.log').open('a',encoding='utf-8') as output:
+                output.write('(33:195) 支路 /PIPE/B1 不在连接网络中\n')
+            with self.assertRaisesRegex(InputError, '33:195'):
+                collect_bundle(root, '/TEST')
     def test_export_uses_native_detail_and_initializes_fonts_without_editing_model(self):
         macro=export_macro('/TEST',Path('C:/original.met'),Path('C:/export'))
         self.assertLess(macro.index('TTFONT INIT'),macro.index('$M'))

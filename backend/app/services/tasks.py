@@ -269,8 +269,9 @@ class DrawingTasks:
                 self.jobs.classify_batch(task['target_job_ids'])
                 task['progress']['done']=len(task['target_job_ids'])
             else:
+                project = self.jobs.projects.get(task['project_id']) if action == 'draw' else None
                 for index, child_id in enumerate(task['target_job_ids'], 1):
-                    self.jobs.execute(child_id, action)
+                    self.jobs.execute(child_id, action, project=project)
                     task['progress']['done'] = index
                     self.save(task)
             children = self.store.task_jobs(key)

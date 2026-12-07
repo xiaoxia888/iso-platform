@@ -10,6 +10,7 @@ from app.services.bundles import pair_sheets
 
 DETAIL_MARKER = 'PDMS_ISO_DETAIL_'
 DISCONNECTED_BRANCH = re.compile(r'\(33:195\)\s+BRANCH\s+(\S+)\s+is not in the network', re.I)
+DOUBLEBACK = re.compile(r'doubleback pipe', re.I)
 
 
 def detail_commands(pipeline: str, options: Path, directory: Path, reference: str | None, *, branch=False, check_only=False) -> str:
@@ -54,20 +55,25 @@ def export_log_sections(path):
             for marker, log in zip(sections[1::2], sections[2::2]) if marker != 'END'}
 
 
-def read_transfer(directory: Path, pipeline: str, log: str):
+def read_transfer(directory: Path, pipeline: str, log: str, *, check_only=False):
     source = directory/'drawing.idf'
     issues = []
     missing_detail = re.findall(r'\(33:177\)\s+Cannot get DETAIL info\. on SPCOM(?:PONENT)?\s+(\S+)', log, re.I)
     disconnected = DISCONNECTED_BRANCH.findall(log)
     if missing_detail:
         issues.append('目录元件缺少 DETAIL 出图数据（33:177）：'+ '、'.join(dict.fromkeys(missing_detail)))
-    if disconnected:
-        issues.append('支路不在连接网络中（33:195）：'+ '、'.join(dict.fromkeys(disconnected)))
+    if '(33:195)' in log:
+        branches = '：' + '、'.join(dict.fromkeys(disconnected)) if disconnected else ''
+        issues.append('支路不在连接网络中（33:195）' + branches)
     if issues:
         raise pdms_error('PDMS 原生出图不完整。'+'。'.join(issues)+'。', log)
-    warnings = native_diagnostics(log)
+    diagnostics = '\n'.join(line for line in log.splitlines() if not DOUBLEBACK.search(line)) if check_only else log
+    warnings = native_diagnostics(diagnostics)
     # ISODRAFT can still write an IDF and report Plotted after a geometry error.
-    if 'DETAIL_RETURNED_ERROR' in log or 'Plotted' not in log or pipeline not in log:
+    rejected = 'DETAIL_RETURNED_ERROR' in log or re.search(r'\(33:(?:157|160)\)', log)
+    if check_only and rejected:
+        raise pdms_error('PDMS 未完成 IDF 数据提取。', log)
+    if not check_only and (rejected or 'Plotted' not in log or pipeline not in log):
         raise pdms_error('PDMS 未完成整线出图校验，未同步管线。', log)
     if not source.is_file() or not source.stat().st_size:
         raise pdms_error('PDMS 未导出有效 IDF，未同步管线。', log)
@@ -85,9 +91,9 @@ def file_manifest(files):
     return [{'name': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()} for name, data in files]
 
 
-def collect_transfer(directory: Path, pipeline: str):
+def collect_transfer(directory: Path, pipeline: str, *, check_only=False):
     log = read_engine_log(directory)
-    name, data, _, warnings = read_transfer(directory, pipeline, log)
+    name, data, _, warnings = read_transfer(directory, pipeline, log, check_only=check_only)
     files = [(name, data)]
     return files, {'format': 'idf', 'files': file_manifest(files), 'warnings': warnings}
 

@@ -9,6 +9,14 @@ from app.domain.models import ConflictError, InputError
 from app.services.storage import timestamp
 
 KIND = 'pdms-pipeline-sync'
+DISCONNECTED_SOURCE_ERROR = 'PDMS 支路不在同一连接网络中（33:195）。请修复模型后重新同步整条管线。'
+
+
+def disconnected_source_error(origin):
+    origin = origin or {}
+    if origin.get('kind') == 'pdms' and (origin.get('bundle') or {}).get('sections'):
+        return DISCONNECTED_SOURCE_ERROR
+    return ''
 
 
 def sync_key(project_id, project, mdb, ref):
@@ -47,6 +55,8 @@ def native_jobs(database, project_id, *, ref=None, zone_id=None):
 
 
 def has_native_bundle(item, origin):
+    if disconnected_source_error(origin):
+        return False
     files = origin.get('bundle', {}).get('files', [])
     extensions = {Path(file['name']).suffix.casefold() for file in files}
     if item['mode'] == 'restore' and origin.get('format') == 'idf':
@@ -155,7 +165,8 @@ class PdmsSyncState:
             pages = origin.get('bundle', {}).get('pages', 0)
             current = result.get(ref, {})
             if 'job_id' not in current or (complete and not current['available']):
-                result[ref] = dict(job_id=item['id'], last_synced_at=origin.get('exported_at'), available=complete, pages=pages)
+                result[ref] = dict(job_id=item['id'], last_synced_at=origin.get('exported_at'), available=complete,
+                                   pages=pages, network_error=disconnected_source_error(origin))
         return result
 
     def current_records(self, available, attempts=None):
@@ -211,14 +222,17 @@ class PdmsSyncState:
         refs = [row['ref'] for row in inventory] if inventory is not None else sorted(records.keys() | available.keys())
         result = {}
         for ref in refs:
-            row, current = records.get(ref, {}), available.get(ref, {})
+            row, current = records.get(ref, {}), dict(available.get(ref, {}))
+            network_error = current.pop('network_error', '')
             status = row.get('status')
             if status not in {'syncing', 'failed'}:
                 if current.get('available'):
                     status = 'synced'
+                elif network_error:
+                    status = 'failed'
                 else:
                     status = 'incomplete' if current else 'pending'
-            error = row.get('error', '')
+            error = row.get('error') or (network_error if status == 'failed' else '')
             if status == 'incomplete' and 'job_id' not in current and not error:
                 error = '以前仅保存了支路图，请重新同步整条管线。'
             result[ref] = dict(status=status, phase=row.get('phase', ''), error=error, batch_id=row.get('batch_id'),

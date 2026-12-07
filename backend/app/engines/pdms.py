@@ -148,7 +148,8 @@ def transfer_failure_message(data, log):
 
 
 def restore_idf(data, pipeline, settings, password, directory, progress=lambda *_: None, welds=(), template_id='source', *,
-                source_options=None, locator_probe=False, check_cancel=None, suppress_weld_numbers=False):
+                source_options=None, locator_probe=False, check_cancel=None, suppress_weld_numbers=False,
+                allow_empty_hits=False):
     preserve_native = source_options is not None
     if preserve_native:
         install = validate_connection(settings)
@@ -188,7 +189,7 @@ def restore_idf(data, pipeline, settings, password, directory, progress=lambda *
     if adaptation.get('localized_labels'):
         adaptation['localized_occurrences'] = restore_unicode(directory, adaptation['localized_labels'])
     sheets = pair_sheets(directory, pipeline)
-    if not any(sheet.hits for sheet in sheets):
+    if not allow_empty_hits and not any(sheet.hits for sheet in sheets):
         raise pdms_error('PDMS 未生成有效 HIT 定位记录，请核对 HYPERPLANT 设置。', text)
     return sheets, {'seconds': round(time.monotonic()-started, 3), 'pages': len(sheets),
                     'engine': 'PDMS ISODRAFT', 'input_options': 'layout and bore units preserved; paired output enabled', 'warnings': warnings, **adaptation}

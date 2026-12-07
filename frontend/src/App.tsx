@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, CircleCheck, Folder, FolderKanban, Layers3, Plus, Settings2, Upload, Workflow } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -50,12 +50,22 @@ export default function App() {
     if(workspace.task)await workspace.refreshPipelines(workspace.task.id)
     await workspace.refreshCurrent()
   })
-  const reloadProjects = async () => { const [data,options]=await Promise.all([api.projects(),api.profiles()]);setProjects(data.items);setTemplates(data.templates);setProfiles(options.items) }
-  useEffect(() => {
-    void Promise.allSettled([api.settings().then(setSettings), reloadProjects()]).then(results => {
-      results.forEach(result => { if (result.status === 'rejected') toast.error(result.reason.message) })
-    })
+  const reloadProjects = useCallback(async (signal?:AbortSignal) => {
+    const [data, options] = await Promise.all([api.projects(signal), api.profiles(signal)])
+    if (signal?.aborted) return
+    setProjects(data.items);setTemplates(data.templates);setProfiles(options.items)
   }, [])
+  const { refreshCurrent } = workspace
+  useEffect(() => {
+    void api.settings().then(setSettings).catch(error => toast.error(error.message))
+  }, [])
+  useEffect(() => {
+    if (view !== 'workspace') return
+    const controller = new AbortController()
+    void reloadProjects(controller.signal).catch(error => { if (!controller.signal.aborted) toast.error(error.message) })
+    void refreshCurrent(controller.signal)
+    return () => controller.abort()
+  }, [view, reloadProjects, refreshCurrent])
   useEffect(() => {
     if (workspace.loading) return
     if(projectId&&!projects.some(value=>value.id===projectId)){workspace.clearPipeline();setProjectId(projects.find(value=>value.enabled)?.id||'');return}

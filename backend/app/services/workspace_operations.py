@@ -112,11 +112,12 @@ class WorkspaceOperations:
             elif stop is not None:
                 self.execute_calculation(operation, stop)
             else:
+                project = self.jobs.projects.get(operation['project_id']) if action == 'draw' else None
                 for job_id in operation['job_ids']:
                     job=self.store.get(job_id)
                     operation['current_pipeline']=job['name'];self.save(operation)
                     try:
-                        self.jobs.execute(job_id,action)
+                        self.jobs.execute(job_id, action, project=project)
                         job=self.store.get(job_id)
                     except Exception as error:
                         message=str(error) if isinstance(error,(InputError,ConflictError)) else '操作未完成：'+type(error).__name__

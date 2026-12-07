@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
 from app.engines.source import model_macro, pipeline_inventory
-from app.engines.native_bundle import collect_transfer, export_batch_macro, export_log_sections, export_macro
+from app.engines.native_bundle import DOUBLEBACK, collect_transfer, export_batch_macro, export_log_sections, export_macro
 from app.engines.batch import append_engine_messages, run_batch
-from app.engines.diagnostics import pdms_error, read_engine_log
+from app.engines.diagnostics import NATIVE_ERROR, PLACEMENT_ERROR, SEVERE, pdms_error, read_engine_log
 from app.engines.iso_options import isolated_options, project_option_files, read_option_file
 from app.engines.pdms import validate_connection, validate_settings
 from app.engines.workspace import engine_workspace_root
@@ -102,6 +102,28 @@ def selected_options(service, project, values):
     return install, str(path), read_option_file(path)
 
 
+def extract_after_foldback(service, project, values, install, directory, options, row, error):
+    log = read_engine_log(directory)
+    if not DOUBLEBACK.search(log) or '(33:195)' in log or '(33:177)' in log:
+        raise error
+    remaining = '\n'.join(line for line in log.splitlines() if not DOUBLEBACK.search(line))
+    if (SEVERE.search(remaining) or PLACEMENT_ERROR.search(remaining)
+            or any(NATIVE_ERROR.match(line.strip()) for line in remaining.splitlines())):
+        raise error
+    target = directory/'check-pipe'
+    target.mkdir()
+    macro = target/'export.mac'
+    macro.write_text(export_macro(row['name'], options, target, reference=row['ref'], check_only=True),
+                     encoding='gb18030')
+    try:
+        run(service, project, values, install, 'IsoDraft', macro, target)
+        return collect_transfer(target, row['name'], check_only=True)
+    finally:
+        if detail := read_engine_log(target):
+            with (directory/'engine.log').open('a', encoding='utf-8') as output:
+                output.write(f'\n--- CHECK PIPE {row["name"]} ---\n{detail}\n')
+
+
 def export_group(service, project, values, install, base, options, group):
     # DETAIL validates the whole pipe through plotting before its IDF is imported.
     targets = []
@@ -141,9 +163,12 @@ def export_group(service, project, values, install, base, options, group):
                 run(service, project, values, install, 'IsoDraft', macro, directory)
             drawing = collect_transfer(directory, row['name'])
         except InputError as error:
-            yield row, directory, None, error
-        else:
-            yield row, directory, drawing, None
+            try:
+                drawing = extract_after_foldback(service, project, values, install, directory, options, row, error)
+            except InputError as failure:
+                yield row, directory, None, failure
+                continue
+        yield row, directory, drawing, None
 
 
 def export_native(service, project, values, install, state, rows, options_data):

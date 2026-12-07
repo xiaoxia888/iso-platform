@@ -8,12 +8,25 @@ from app.domain.prefabrication import PrefabricationSettings
 from app.domain.component_numbering import ComponentNumbering
 from app.services.storage import timestamp
 from app.services.paging import entity_page
-from app.services.pdms_templates import template_record
+from app.services.pdms_templates import is_synced_idf, template_record
 
 OPTION_FIELDS=('drawing_template','rules','prefabrication','component_numbering')
 
 def profile_snapshot(project):
     return {key:project[key] for key in ('profile_id','profile_name','profile_revision')}
+
+
+def profile_changed(job, project):
+    return (job.get('profile_id'), job.get('profile_revision')) != (project['profile_id'], project['profile_revision'])
+
+
+def project_drawing_template(job, project, *, reset_override=False):
+    if job['mode'] != 'restore' or is_synced_idf(job):
+        return 'source'
+    if reset_override or (not job.get('drawing_template_overridden') and profile_changed(job, project)):
+        return project['drawing_template']
+    return job.get('drawing_template', 'source')
+
 
 class DrawingProfileInput(BaseModel):
     model_config=ConfigDict(extra='forbid')

@@ -1,7 +1,7 @@
 import {taskFromResponse} from './helpers'
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs/promises'
-import { configureCurrentProject, isolatedProject } from './helpers'
+import { configureCurrentProject, isolatedProject, runScopeAction } from './helpers'
 
 test.beforeEach(async ({ page, request }) => { await isolatedProject(page, request) })
 
@@ -23,7 +23,7 @@ test('fixed A2 and A3 templates reflow a real E3D IDF and keep its weld classifi
   await expect(page.getByRole('button', { name: '管理出图配置', exact: true })).toBeEnabled()
   const classified = await request.patch(`/api/jobs/${job.id}/welds/${job.welds[0].weld_id}`, { data: { revision: job.revision, classification: 'field' } })
   expect(classified.status()).toBe(200)
-  await page.reload()
+  await runScopeAction(page, request, '焊口编号')
   for (const [template, width, height] of [['standard-a2', 594, 420], ['standard-a3', 420, 297]] as const) {
     await configureCurrentProject(page, '出图模板')
     await page.getByRole('radio', { name: template === 'standard-a2' ? '通用 A2 横向' : '通用 A3 横向', exact: true }).click()
@@ -31,19 +31,13 @@ test('fixed A2 and A3 templates reflow a real E3D IDF and keep its weld classifi
     await page.getByRole('button', { name: '保存配置', exact: true }).click()
     expect((await saved).ok()).toBe(true)
     await page.getByRole('button', { name: '出图工作台', exact: true }).click()
-    const changed = page.waitForResponse(response => response.url().endsWith(`/api/jobs/${job.id}/project`) && response.request().method() === 'PUT')
-    await page.getByRole('button', { name: '应用最新配置', exact: true }).click()
-    expect((await changed).status()).toBe(200)
-    job = await (await request.get(`/api/jobs/${job.id}`)).json()
-    expect(job.drawing_template).toBe(template)
-    expect(job.welds[0].classification).toBe('field')
-    expect(job.pages).toHaveLength(0)
-    expect(job.result).toBeNull()
-    await expect(page.getByRole('link', { name: '下载结果', exact: true })).toHaveCount(0)
-    await page.getByRole('button', { name: '生成图纸', exact: true }).click()
-    await expect.poll(async () => (await (await request.get(`/api/jobs/${job.id}`)).json()).status, { timeout: 80_000 }).toMatch(/^(completed|review|failed)$/)
+    await expect(page.getByLabel('当前项目配置')).toContainText(template === 'standard-a2' ? '通用 A2 横向' : '通用 A3 横向')
+    await expect(page.getByRole('button', { name: '应用最新配置', exact: true })).toHaveCount(0)
+    await runScopeAction(page, request, '生成图纸')
     job = await (await request.get(`/api/jobs/${job.id}`)).json()
     expect(job.status, job.error).not.toBe('failed')
+    expect(job.drawing_template).toBe(template)
+    expect(job.welds[0].classification).toBe('field')
     expect(job.summary.located).toBe(23)
     expect(job.engine_audit.effective_options[17]).toBe(0)
     for (const sheet of job.pages) {
@@ -60,7 +54,6 @@ test('fixed A2 and A3 templates reflow a real E3D IDF and keep its weld classifi
     expect(pdf.ok()).toBe(true)
     await fs.writeFile(testInfo.outputPath(`${template}.pdf`), await pdf.body())
     await fs.writeFile(testInfo.outputPath(`${template}.json`), JSON.stringify(job))
-    await expect(page.getByRole('link', { name: '下载结果', exact: true })).toBeVisible()
     await page.getByRole('tab', { name: '图纸预览', exact: true }).click()
     await page.getByLabel('预览内容', { exact: true }).selectOption('annotated')
     const preview = page.getByRole('img', { name: /焊口标注图/ })
@@ -68,7 +61,6 @@ test('fixed A2 and A3 templates reflow a real E3D IDF and keep its weld classifi
     await page.screenshot({ path: testInfo.outputPath(`${template}-workspace.png`), fullPage: true })
     await expect(page.locator('.job-context')).toContainText(template === 'standard-a2' ? '通用 A2 横向' : '通用 A3 横向')
   }
-  await page.reload()
   await expect(page.locator('.job-context')).toContainText('通用 A3 横向')
   expect(errors).toEqual([])
 })

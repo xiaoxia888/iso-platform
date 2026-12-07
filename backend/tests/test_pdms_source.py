@@ -584,6 +584,66 @@ class NativeSourceTests(TestCase):
             self.assertTrue(status['available'])
             self.assertEqual(status['last_synced_at'], before['source_origin']['exported_at'])
 
+    def test_legacy_branch_assembly_is_rejected_and_files_are_retained(self):
+        from app.services.jobs import Jobs
+        from app.services.pdms_sync_state import PdmsSyncState
+
+        store = self.service.store
+        uploaded = self.service.create('restore', [('TEST.idf', idf())], project_id=self.project['id'])
+        job = store.get(uploaded['id'])
+        directory = store.directory(job['id'])
+        previous_pdf = directory/'drawing.pdf'
+        previous_pdf.write_bytes(b'previous drawing')
+        identity = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z')
+        origin = dict(identity, kind='pdms', project='SAM', mdb='/SAMPLE', format='idf',
+                      bundle={'files': job['inputs'], 'sections': [['/B01'], ['/B02']]})
+        store.save(dict(job, source_origin=origin, status='completed', bundle_dir=str(directory),
+                        pages=[{'number': 1}], result={'pages': 1}, artifact_dir=str(directory),
+                        artifacts=['drawing.pdf'], idf_section_count=2, idf_sections=[[], []]))
+        state = PdmsSyncState(store, self.project)
+        state.update(identity, status='synced', phase='', error='')
+
+        restarted = Jobs(store.root, start_worker=False)
+        self.addCleanup(restarted.close)
+        current = restarted.store.get(job['id'])
+        self.assertEqual(current['status'], 'failed')
+        self.assertIn('33:195', current['error'])
+        self.assertNotIn('idf_section_count', current)
+        self.assertEqual(current['pages'], [])
+        self.assertIsNone(current['result'])
+        self.assertEqual(previous_pdf.read_bytes(), b'previous drawing')
+        self.assertEqual((directory/'source.idf').read_bytes(), idf())
+        for operation, args in (
+                (restarted.load_model, (current,)), (restarted.submit, (job['id'], 'draw', current['revision'])),
+        ):
+            with self.assertRaisesRegex(InputError, '33:195'):
+                operation(*args)
+        with self.assertRaises(InputError):
+            restarted.artifact(job['id'], 'drawing.pdf')
+        sync = state.listing()[identity['ref']]
+        self.assertEqual(sync['status'], 'failed')
+        self.assertFalse(sync['available'])
+        self.assertIn('33:195', sync['error'])
+
+    def test_whole_pipe_doubleback_retries_without_plotting(self):
+        row = dict(name='/TEST', ref='=1/2', site='/S', zone='/Z')
+        calls = []
+
+        def native(*args):
+            macro, directory = args[-2:]
+            command = next(line for line in macro.read_text(encoding='gb18030').splitlines() if line.endswith('=1/2'))
+            calls.append(command)
+            (directory/'drawing.idf').write_bytes(idf())
+            (directory/'engine.log').write_text('WARNING - Data fault, doubleback pipe!', encoding='utf-8')
+
+        with (patch.object(pdms_sync, 'validate_settings', return_value=(Path('C:/PDMS'), self.options)),
+              patch.object(pdms_sync, 'inspect', return_value=[row]),
+              patch.object(pdms_sync, 'run', side_effect=native)):
+            result = pdms_sync.pull(self.service, self.client.app.state.tasks, self.project, [row['ref']])
+        self.assertEqual(calls, ['DETAIL PIPE =1/2', 'CHECK PIPE =1/2'])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(len(result['items']), 1)
+
     def test_old_branch_pictures_are_unavailable_as_whole_pipes(self):
         from app.services.pdms_sync_state import PdmsSyncState
         from tests.test_native_bundle import native_files

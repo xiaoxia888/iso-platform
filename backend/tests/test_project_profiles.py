@@ -1,9 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 from fastapi.testclient import TestClient
 from app.main import create_app
-from tests.fixtures import idf,geometry
+from tests.fixtures import bundle, idf, geometry, numbered_job
 
 
 class ProjectProfileTests(TestCase):
@@ -43,6 +44,58 @@ class ProjectProfileTests(TestCase):
         self.assertEqual(parsed['rules']['cs_length_m'],5);self.assertEqual(parsed['profile_revision'],2)
         self.assertEqual(untouched['rules']['cs_length_m'],12);self.assertEqual(untouched['profile_revision'],1)
         self.assertEqual(self.client.get('/api/projects').json()['items'][0]['revision'],1)
+
+    def test_draw_reads_the_latest_profile_at_start_without_rewriting_a_saved_drawing_on_read(self):
+        project = self.project('出图项目')
+        service = self.client.app.state.jobs
+        job = numbered_job(service, 'restore', [('TEST.idf', idf())], project_id=project['id'])
+        weld_id = job['welds'][0]['weld_id']
+        service.edit_weld(job['id'], weld_id, {'number': 'W-07', 'classification': 'field'}, job['revision'])
+        templates = []
+
+        def engine(source, pipeline, settings, password, directory, *, welds, template_id):
+            templates.append(template_id)
+            directory.mkdir(parents=True)
+            for name, contents in bundle():
+                if not name.endswith('.idf'):
+                    (directory/name).write_bytes(contents)
+            return [], {}
+
+        job_url = f'/api/jobs/{job["id"]}'
+        profile_url = '/api/profiles/' + self.profile['id']
+        with (patch('app.services.jobs.restore_idf', side_effect=engine),
+              patch.object(service.settings, 'password', return_value='test'),
+              patch.dict('os.environ', {'PDMS_ISO_ENGINE_ROOT': str(Path(self.temp.name)/'engine')})):
+            service.execute(job['id'], 'draw')
+            original = self.client.get(job_url).json()
+            self.assertIsNotNone(original['result'], original['error'])
+            saved_pdf = self.client.get(job_url+'/files/drawing.pdf').content
+            updated = self.client.put(profile_url, json={
+                'name': self.profile['name'], 'revision': 1, 'rules': {'cs_length_m': 5},
+                'drawing_template': 'standard-a3',
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.assertEqual(self.client.get(job_url).json()['revision'], original['revision'])
+            self.assertEqual(self.client.get(job_url+'/files/drawing.pdf').content, saved_pdf)
+
+            queued = self.client.post('/api/workspace/operations', json={
+                'action': 'draw', 'scope': {'project_id': project['id']},
+            })
+            self.assertEqual(queued.status_code, 202, queued.text)
+            updated = self.client.put(profile_url, json={
+                'name': self.profile['name'], 'revision': 2, 'rules': {'cs_length_m': 6},
+                'drawing_template': 'standard-a2',
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            self.client.app.state.workspace.execute(queued.json()['id'], 'draw')
+
+        drawn = self.client.get(job_url).json()
+        self.assertEqual(drawn['status'], 'completed', drawn['error'])
+        self.assertEqual(templates, ['source', 'standard-a2'])
+        self.assertEqual(drawn['profile_revision'], 3)
+        self.assertEqual(drawn['rules']['cs_length_m'], 6)
+        self.assertEqual((drawn['welds'][0]['weld_id'], drawn['welds'][0]['number'],
+                          drawn['welds'][0]['classification']), (weld_id, 'W-07', 'field'))
 
     def test_new_profile_clearance_defaults_allow_explicit_overrides(self):
         keys = ('support_clearance_mm', 'branch_clearance_mm', 'joint_clearance_mm')

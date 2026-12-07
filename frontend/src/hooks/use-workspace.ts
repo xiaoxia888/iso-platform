@@ -176,9 +176,19 @@ export function useWorkspace(projectId: string) {
     }
     await reload()
   }
+  const refreshCurrent = useCallback(async (signal?: AbortSignal) => {
+    const active = activeRef.current
+    if (!active) return
+    try {
+      const next = await api.get(active, signal)
+      if (!signal?.aborted && activeRef.current === active) setJob(next)
+    } catch {
+      if (!signal?.aborted && activeRef.current === active) setJob(null)
+    }
+  }, [])
   return { tasks, selected, selectTask: (record: DrawingTaskSummary) => openTask(record), selectPipeline:(record:DrawingTask,jobId:string,loaded?:Job)=>{openTask(record);activeRef.current=jobId;setActiveJobId(jobId);if(loaded)setJob(loaded)},task: task?.id === selected ? task : null,
     activeJobId, setActiveJobId, job: job?.id === activeJobId ? job : null,
     clearPipeline:()=>{preferred.current=null;activeRef.current='';cache.current.clear();choose('');setTask(null);setJob(null);setActiveJobId('')},
-    refreshCurrent:async()=>{const active=activeRef.current;if(active){try{const next=await api.get(active);if(activeRef.current===active)setJob(next)}catch{if(activeRef.current===active)setJob(null)}}},
+    refreshCurrent,
     loading, working, error, reload, run, runTask, refreshTasks, refreshPipelines }
 }
