@@ -48,7 +48,7 @@ export function JobWorkspace({ treeManaged=false, job, project, working, onChang
     if(focus.object_type!=='weld'){
       if(focus.object_type==='pipeline'){setTab('log');return}
       setComponentKind(focus.object_type as ObjectKind)
-      if(focus.mode==='locate')void api.componentObject(job,focus.object_id).then(locateComponent).catch(error=>toast.error((error as Error).message))
+      if(focus.mode==='locate'&&job.pages.length)void api.componentObject(job,focus.object_id).then(locateComponent).catch(error=>toast.error((error as Error).message))
       else {setSelectedWeld(null);setTab('components')}
       return
     }

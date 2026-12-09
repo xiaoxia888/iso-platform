@@ -3,12 +3,9 @@ from collections import defaultdict
 from copy import deepcopy
 import uuid
 from app.domain.models import InputError,ConflictError
-from app.domain.rules import WeldRules
-from app.engines.pipe_cuts import pipe_cut_rows
 from app.services.storage import timestamp
 from app.services.workspace_scope import Scope,selected_ids
-from app.services.weld_imports import parse_csv,pipeline_key,reconcile
-from app.services.welds import build_welds
+from app.services.weld_imports import compare_import,parse_csv,pipeline_key
 from app.services.components.build import build_objects
 from app.services.components.imports import parse_table,reconcile_components
 from app.services.components.state import job_unit
@@ -20,24 +17,17 @@ KIND='workspace-table-import'
 def replace_table(service,job,kind,items,import_id,filename):
     model,_=service.load(job)
     if kind=='welds':
-        cuts=job.get('segmentation',{}).get('cuts',pipe_cut_rows(job['welds']))
-        generated,_=build_welds(model,WeldRules.model_validate(job['rules']),resolver=service.materials.resolver(),
-                                split_plan=cuts,boundaries=job.get('end_weld_plan', []))
-        comparison=reconcile(model,generated,items,authoritative=True)
+        comparison=compare_import(model, job, items, service.materials.resolver())
         if comparison['errors']:raise InputError('；'.join(comparison['errors'][:8]))
-        old={r['weld_id']:r for r in job['welds']}
-        for row in comparison['rows']:
-            prior=old.get(row['weld_id'],{})
-            if prior.get('location_status')=='manual':row.update(location=deepcopy(prior['location']),location_status='manual')
-        job.update(imported_rows=deepcopy(items),weld_table_authoritative=True,table_import_id=import_id,welds=comparison['rows'])
+        job.update(imported_rows=comparison['resolved_rows'],weld_table_authoritative=True,table_import_id=import_id,welds=comparison['rows'])
     else:
         candidates=build_objects(model,job.get('component_numbering',{}),job.get('component_objects',[]),active_types=[kind],unit_no=job_unit(job))
-        current=dict(job,component_objects=candidates)
-        imported=reconcile_components(current,kind,items)
+        imported=reconcile_components(job, kind, items, candidates, unit_no=job_unit(job))
         job.setdefault('component_table_overrides',{})[kind]={'rows':deepcopy(imported),'import_id':import_id,'filename':filename}
         job.setdefault('component_selection',{})[kind]=True
         job['component_objects']=[r for r in job.get('component_objects',[]) if r['object_type']!=kind]+imported
-    if job['mode']=='restore' and kind=='welds':job.update(bundle_dir='',generated_inputs=[],engine_audit={})
+    if kind == 'welds':
+        service.invalidate_imported_cut_base(job)
     service.rebuild(job)
     job.update(revision=job['revision']+1,status='ready' if job['pages'] else 'needs_engine',error='')
     if job.get('prefabrication_result') and kind=='welds':job['prefabrication_result']['stale']=True
@@ -71,7 +61,11 @@ def stage(service,scope,kind,filename,data):
                 candidate=replace_table(service,deepcopy(job),kind,rows,key,filename)
                 old_count=len(job['welds']) if kind=='welds' else sum(r['object_type']==kind for r in job.get('component_objects',[]))
                 count=len(candidate['welds']) if kind=='welds' else sum(r['object_type']==kind for r in candidate['component_objects'])
-                summary.append({'pipeline':job['name'],'zone':job.get('hierarchy',{}).get('zone_name',''),'before':old_count,'after':count})
+                result_rows = candidate['welds'] if kind == 'welds' else [
+                    row for row in candidate['component_objects'] if row['object_type'] == kind]
+                awaiting = sum(row['xyz_mm'] is None and not row['location'] for row in result_rows)
+                summary.append({'pipeline':job['name'],'zone':job.get('hierarchy',{}).get('zone_name',''),
+                                'before':old_count,'after':count,'awaiting_location':awaiting})
                 plans.append({'id':job['id'],'revision':job['revision'],'rows':rows})
             except InputError as error:errors.append({'pipeline':job['name'],'reason':str(error)})
         if not grouped and not errors:raise InputError('表中没有能匹配所选范围的管线，请核对管线号和单元号。')

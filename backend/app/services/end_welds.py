@@ -8,6 +8,7 @@ import re
 from app.domain.branches import WALL_KINDS, is_wall_branch
 from app.domain.connections import ConnectionResolver, END_KIND, EXPLICIT_PORT_TOLERANCE_MM, facing_ports, free_port
 from app.domain.geometry import point_key
+from app.domain.location_state import model_rows
 from app.domain.rules import WeldRules
 from app.services.welds import has_explicit_weld_at, is_weldable, unattached_explicit_welds
 
@@ -212,6 +213,7 @@ def reserved_endpoints(entries, subjects, active_job_ids):
 
 def build_end_plans(entries, *, subjects=None, known_contexts=(), active_job_ids=()):
     """Confirm interfaces from IDF ports before building the weld tables."""
+    entries = [(job, model, model_rows(rows)) for job, model, rows in entries]
     results={job['id']:{'additions':[],'suppressed':[],'suppressed_ports':[],'issues':[],'notes':[],'reused':0}
              for job,model,rows in entries}
     entries_by_name = defaultdict(list)
@@ -582,7 +584,7 @@ def discard_unconfirmed_automatic_ends(job):
     original = job.get('end_weld_plan', [])
     if not original:
         return False
-    edited = [row['xyz_mm'] for row in job['welds'] if row.get('number_source') in {'manual','imported'}
+    edited = [row['xyz_mm'] for row in model_rows(job['welds']) if row.get('number_source') in {'manual','imported'}
               and row['kind'] not in WALL_KINDS and row['source'] != 'split']
     retained = [record for record in original if record.get('status') == 'confirmed' or
                 record.get('status') == 'fitting-end' and end_weld_mode(job) == 'deal-end' or

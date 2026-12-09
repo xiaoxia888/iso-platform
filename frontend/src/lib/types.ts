@@ -8,10 +8,10 @@ export type DrawingSite={id:string;name:string;project_id:string;created_at:stri
 export type DrawingZone=DrawingSite & {site_id:string}
 export type TreePipeline={id:string;task_id:string;name:string;status:string;source_path:string;revision:number}
 export type ComponentObject = {object_id:string;object_type:ObjectKind;number:string;number_source:string;sequence:number;kind:string;
-  enabled:boolean;xyz_mm:number[];location:Location|null;location_status:string;location_candidates:Location[];review_notes:string[];
+  enabled:boolean;xyz_mm:number[]|null;location:Location|null;location_status:string;location_candidates:Location[];review_notes:string[];
   target_reference:string;pair_kind?:string;members:{component_id:string;reference:string;description?:string}[];
   cells:Record<string,string|number>;annotation?:AnnotationObject}
-export type PlotTarget = {weld_id:string;number:string;location:Location|null;location_candidates:Location[];object_type?:ObjectKind;classification?:Classification}
+export type PlotTarget = {weld_id:string;number:string;location:Location|null;location_candidates:Location[];object_type?:ObjectKind;classification?:Classification;xyz_mm?:number[]|null}
 export type EndPortEvidence = {reference:string;skey:string;idf_line:number;p_point:number;end_type:string;xyz_mm:number[]}
 export type EndInterfaceNotice = {other_pipeline:string;reason:string;xyz_mm:number[];local_port?:EndPortEvidence;other_port?:EndPortEvidence;distance_mm?:number;resolution?:'retained-local'}
 export const objectLabels:Record<ObjectKind,string>={valve:'阀门',flange:'法兰',support:'支架'}
@@ -21,9 +21,9 @@ export type AnnotationFocus = { job_id:string; object_id:string; object_type:str
 export type AnnotationFilters = { search?:string; object_type?:string; code?:string; severity?:string; job_id?:string }
 export type AnnotationPage = PageData<AnnotationObject> & { object_types:{value:string;label:string}[]; codes:{value:string;label:string}[] }
 export type Weld = {
-  weld_id: string; pipeline: string; number: string; sequence: number; kind: WeldKind
+  weld_id: string; pipeline: string; number: string; sequence: number; kind: WeldKind|''
   source: 'explicit' | 'connection' | 'split' | 'boundary' | 'imported'; classification: Classification
-  xyz_mm: number[]; location: Location | null; location_status: string
+  xyz_mm: number[]|null; location: Location | null; location_status: string
   review_notes: string[]; location_candidates: Location[]
   other_pipeline?: string; cross_line_supplement: boolean
   cells: Record<string, string | number | null>
@@ -76,7 +76,7 @@ export type Job = {
   material_issues?: { code: string; description: string; reason: string; matches: string[] }[]
   table_errors?: string[]
   table_import_id?: string | null
-  import_comparison?: { count: number; matched: number; inserted: number; model_only: number; errors: string[] } | null
+  import_comparison?: WeldImportComparison | null
   weld_columns: string[]
   drawing_templates: { id: string; name: string; description: string; version: number }[]
   created_at: string; updated_at: string; rules: Rules; welds: Weld[]
@@ -116,7 +116,7 @@ export function scopeOperationActive(status?:string) {
 }
 export type ScopeDeletionPreview={scope:TreeScope;count:number;versions:Record<string,number>;sample:{name:string;zone:string}[]}
 export type ScopeTableKind='welds'|'support'|'valve'|'flange'
-export type ScopeTablePreview={id:string;kind:ScopeTableKind;filename:string;count:number;rows:{pipeline:string;zone:string;before:number;after:number}[];errors:{pipeline:string;reason:string}[];ignored_rows:number;unchanged_pipelines:number}
+export type ScopeTablePreview={id:string;kind:ScopeTableKind;filename:string;count:number;rows:{pipeline:string;zone:string;before:number;after:number;awaiting_location?:number}[];errors:{pipeline:string;reason:string}[];ignored_rows:number;unchanged_pipelines:number}
 export type ImportProgress = {id?:string;status:string;phase:string;done:number;total:number;success:number;failed:number;current:string;percent?:number;error?:string}
 export type MaterialError = {pipeline:string;code:string;description:string;reason:string;matches:string;count:number}
 export type DrawingTask = DrawingTaskSummary & { pipelines: PipelineSummary[]; import_report?:ImportSummary|null }
@@ -145,7 +145,8 @@ export type NativeMaterial = { id: string; name: string; catalogue: string; xtex
 export type NativePage = PageData<NativeMaterial> & { unmapped: number; scoped_pending: number; scope: string; counts: { all: number; piping: number; other: number }; version: number }
 export type CatalogueSync = { status: string; error?: string; report?: { count: number; added: number; updated: number; source: { catalogue_count: number; mdb?: string }; version: number } }
 export type Dimension = { dn: number; nps: string; od_mm: number; source: string; revision: number }
-export type ImportPreview = { id: string; count: number; pipelines: Record<string, number>; warnings: string[]; columns: string[]; rows: Record<string, string | number>[]; job_revision?: number; comparison?: { count: number; matched: number; inserted: number; model_only: number; errors: string[] } }
+type WeldImportComparison = { count: number; matched: number; inserted: number; model_only: number; awaiting_location?: number; errors: string[] }
+export type ImportPreview = { id: string; count: number; pipelines: Record<string, number>; warnings: string[]; columns: string[]; rows: Record<string, string | number>[]; job_revision?: number; comparison?: WeldImportComparison }
 export type EngineRuntime = { install: string; options: string; timeout_seconds: number }
 export type PdmsConnectionSummary = PdmsIdentity & { id: string; name: string }
 export type PdmsConnection = PdmsConnectionSummary & { password_configured: boolean; verified: boolean }

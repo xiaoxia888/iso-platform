@@ -12,7 +12,7 @@ function portDescription(port:EndPortEvidence) {
 
 export function EndInterfaceDetails({items,welds,onView}:{items:EndInterfaceNotice[];welds:Weld[];onView:(weld:Weld)=>void}) {
   return items.map((item,index)=>{
-    const weld=welds.find(row=>row.location && row.other_pipeline===item.other_pipeline &&
+    const weld=welds.find(row=>row.location && row.xyz_mm && row.other_pipeline===item.other_pipeline &&
       Math.hypot(...row.xyz_mm.map((value,axis)=>value-item.xyz_mm[axis]))<.15)
     return <Alert key={index} variant={item.resolution?'info':'default'}>
       <AlertTitle>与 {item.other_pipeline} 的接口</AlertTitle>

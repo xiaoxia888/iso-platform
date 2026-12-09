@@ -15,7 +15,9 @@ def locate_objects(model,sheets,rows,audit=None,*,support_points=None):
     flange_locator=FlangeJointLocator(model,sheets)
     support_locator = None
     for row in rows:
-        if row.get('location_status')=='manual':refresh_cells(row);continue
+        if row.get('location_status')=='manual' or row.get('xyz_mm') is None:
+            refresh_cells(row)
+            continue
         refs=[]
         ids=row['component_ids'] if row['object_type']=='support' else [row['target_component_id']]
         for key in ids:

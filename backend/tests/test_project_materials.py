@@ -223,6 +223,25 @@ class ProjectMaterialTests(unittest.TestCase):
         with self.assertRaises(InputError):
             parse_csv(csv_bytes([cells, dict(cells, 焊点编号='D2')]))
 
+    def test_weld_csv_only_requires_pipeline_and_number(self):
+        inputs = (
+            '管线号,焊口号\nTEST,007\n',
+            '管线号\t焊点编号\t焊接类型\t焊点位置\nTEST\t007\t\t\n',
+        )
+        for source in inputs:
+            row, = parse_csv(source.encode('utf-8-sig'))['rows']
+            self.assertEqual(row['cells']['焊点编号'], '007')
+            self.assertEqual(row['cells']['焊接类型'], '')
+            self.assertIsNone(row['xyz_mm'])
+        for source, error in (
+            ('管线号\nTEST\n', '缺少列.*焊点编号'),
+            ('管线号,焊口号\nTEST,\n', '不能为空'),
+            ('管线号,焊口号,焊接类型\nTEST,1,INVALID\n', '焊接类型'),
+            ('管线号,焊口号,焊点位置\nTEST,1,"NaN,0,0"\n', '焊点位置'),
+        ):
+            with self.subTest(source=source), self.assertRaisesRegex(InputError, error):
+                parse_csv(source.encode('utf-8'))
+
     def test_authoritative_import_can_omit_stock_cuts(self):
         job = numbered_job(self.jobs,'paired', bundle(), WeldRules(cs_length_m=2))
         from app.services.jobs import public_job

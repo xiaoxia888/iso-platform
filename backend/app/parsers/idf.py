@@ -8,7 +8,7 @@ import re
 from app.domain.geometry import point_key, stable_id
 from app.domain.models import Component, InputError, Pipeline, Record
 from app.parsers.text import decode_text,decode_pdms_text
-from app.parsers.idf_fields import integer_fields,component_fields,validate_symbol_record
+from app.parsers.idf_fields import LAYOUT_RECORD_CODES, integer_fields,component_fields,validate_symbol_record
 
 STARTS = {30: ('bend', {31}), 35: ('elbow', {36}), 40: ('olet', {41, 42}),
           45: ('tee', {46, 47}), 50: ('cross', {51, 52, 53}),
@@ -64,13 +64,12 @@ def logical_records(lines: list[str], start=10) -> list[Record]:
         if ended:
             break
         record = Record(code=code, line=number, text=text)
-        if code == 3 and ',' not in text:
-            # E3D emits text/layout settings as thirteen eight-column integers,
-            # without the comma-separated fields used by component geometry.
+        if code in LAYOUT_RECORD_CODES and ',' not in text:
+            # ISODRAFT writes layout settings as thirteen fixed-width integers.
             try:
                 integer_fields(text, 13, ((8,) * 13, (10,) * 13))
             except ValueError as error:
-                raise InputError(f'IDF 第 {number} 行版面记录 3 无效：需要 13 个整数。') from error
+                raise InputError(f'IDF 第 {number} 行版面记录 {code} 无效：需要 13 个整数。') from error
         elif code in {501, 502}:
             validate_symbol_record(code, text, number)
         elif code >= 0:
@@ -168,7 +167,7 @@ def parse_idf(data: bytes) -> Pipeline:
             groups.append(context)
             if context['kind'] not in {'bolt','support','weld'}:
                 physical_context=context
-        elif code not in {0, 3, 148, 149, 151, 152, 153, 160, 161, 200, 201, 300, 301, 501, 502, 999} and code >= 0:
+        elif code not in {0, *LAYOUT_RECORD_CODES, 148, 149, 151, 152, 153, 160, 161, 200, 201, 300, 301, 501, 502, 999} and code >= 0:
             warnings.append(f'第 {record.line} 行元件记录 {code} 尚未参与焊口识别，原图仍按 PLT 保留。')
     components = []
     for group in groups:

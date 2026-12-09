@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from app.domain.geometry import segment_distance, subtract
+from app.domain.location_state import model_rows
 from app.domain.models import InputError
 from app.engines.iso_options import isolated_options, read_option_file
 from app.engines.pdms import restore_idf, validate_install, validate_settings
@@ -191,6 +192,7 @@ def apply_recovery(job, welds):
     if (job['mode'] != 'paired' and not is_synced_idf(job)) or recovery['inputs'] != input_signature(job):
         job.pop('weld_location_recovery')
         return
+    welds = model_rows(welds)
     occupied = defaultdict(list)
     for row in welds:
         if location := row.get('location'):
@@ -261,9 +263,10 @@ def recover_pipeline(service, job, on_start=None):
         retry_reasons = {REASONS['layout'], REASONS['geometry'], REASONS['conflict']}
         evidence = {key: entry for key, entry in evidence.items() if entry.get('reason') not in retry_reasons}
 
-    cut_rows = pipe_cut_rows(job['welds'])
+    model_welds = model_rows(job['welds'])
+    cut_rows = pipe_cut_rows(model_welds)
     cuts = {row['weld_id'] for row in cut_rows}
-    original_welds = [row for row in job['welds'] if row['source'] != 'imported' and row['weld_id'] not in cuts]
+    original_welds = [row for row in model_welds if row['source'] != 'imported' and row['weld_id'] not in cuts]
     targets = [row for row in original_welds if not row.get('location')
                and (not synchronized or row.get('number'))
                and evidence.get(row['weld_id'], {}).get('source') != weld_signature(row)]
@@ -297,7 +300,7 @@ def recover_pipeline(service, job, on_start=None):
                 def probe(name, context, requested):
                     welds = [*context, *cut_rows] if synchronized else context
                     sheets, audit = restore_idf(source, job['name'], settings, password, directory / name, welds=welds, **arguments)
-                    return verified_replay(model, pages, sheets, audit.get('weld_references', {}), job['welds'], requested,
+                    return verified_replay(model, pages, sheets, audit.get('weld_references', {}), model_welds, requested,
                                            locator_owners=audit.get('weld_locator_owners'))
 
                 try:

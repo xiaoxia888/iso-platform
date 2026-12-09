@@ -28,6 +28,7 @@ def weld_objects(job):
         if not awaiting and not updating and not location:
             reason = row.get('location_recovery_issue')
             if state=='ambiguous':add('ambiguous',reason or '当前图页存在多个候选位置，无法可靠确定焊口归属。')
+            elif row.get('xyz_mm') is None: add('unlocated', '导入的编号待定位，请在图纸上点击实际位置。')
             else:add('unlocated',reason or '未在当前图页中找到可靠的焊口位置，请核对配套定位信息或人工定位。')
         if location and not pending_number:
             if result:

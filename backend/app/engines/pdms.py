@@ -19,6 +19,7 @@ from app.engines.diagnostics import native_diagnostics, pdms_error
 from app.engines.component_locators import component_locators
 from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
+from app.parsers.idf_fields import REPORT_FILE_RECORDS
 from app.services.bundles import pair_sheets
 
 
@@ -126,6 +127,11 @@ def prepare_transfer(data, install, directory, audit=None, welds=(), template_id
         audit.update(effective_options=effective_options, **geometry_audit)
     replace_text_record(lines, -102, '/'+(directory/'drawing').as_posix())
     replace_text_record(lines, -105, '/'+(directory/'messages.txt').as_posix())
+    # PROCESS also restores report destinations saved on the exporting machine.
+    report_codes = {record.code for record in transfer_model.records
+                    if record.code in REPORT_FILE_RECORDS and record.text.strip()}
+    for code in report_codes:
+        replace_text_record(lines, code, '/'+(directory/REPORT_FILE_RECORDS[code]).as_posix())
     if not preserve_native:
         replace_text_record(lines, -103, '/'+(install/'isdsymbol.txt').as_posix())
         font = '/Arial Unicode MS' if adaptation.get('localized_protocol') else '/'+(install/'f0890111901').as_posix()

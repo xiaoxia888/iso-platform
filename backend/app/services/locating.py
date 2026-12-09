@@ -6,6 +6,7 @@ import math
 from statistics import median
 
 from app.domain.geometry import point_key, projection, subtract
+from app.domain.location_state import model_rows
 from app.domain.branches import is_wall_branch, WALL_KINDS
 
 
@@ -89,6 +90,10 @@ def infer_hit_offset(model, sheet, symbols):
 
 
 def locate_welds(model, sheets, welds, native_references=None, *, support_points=None):
+    all_welds = welds
+    welds = model_rows(all_welds)
+    if not welds:
+        return all_welds
     components = {component.id: component for component in model.components}
     component_welds=defaultdict(list)
     for weld in welds:
@@ -253,7 +258,8 @@ def locate_welds(model, sheets, welds, native_references=None, *, support_points
     locate_tee_branch_outlines(model,sheets,welds,symbols_by_page)
     reject_shared_points(welds)
     from app.services.split_locating import locate_splits
-    return locate_splits(model,sheets,welds,continuous_axis,support_points=support_points)
+    locate_splits(model,sheets,welds,continuous_axis,support_points=support_points)
+    return all_welds
 
 
 def continuous_axis(plot, a, b):

@@ -3,6 +3,7 @@ from collections import Counter,defaultdict
 import hashlib
 import json
 
+from app.domain.location_state import model_rows
 from app.domain.models import InputError
 from app.domain.prefabrication import PrefabricationSettings
 from app.domain.rules import WeldRules
@@ -36,16 +37,19 @@ def refresh_segments(job):
     if not job.get('prefabrication_result'):return
     from app.prefabrication.runner import label_segments
     import pandas as pd
+    welds = model_rows(job['welds'])
+    if not welds:
+        return
     rows=[]
-    for row in job['welds']:
+    for row in welds:
         owners=row.get('prefabrication_owners')
         if not owners:
-            for weld in job['welds']:weld['prefabrication_segment']=''
+            for weld in welds:weld['prefabrication_segment']=''
             return
         rows.append({'管线号':row['pipeline'],'焊点类型':'S' if row['classification']=='shop' else 'F',
                      '材料唯一码1':owners[0],'材料唯一码2':owners[1]})
     frame=pd.DataFrame(rows);label_segments(frame)
-    for index,row in enumerate(job['welds']):
+    for index,row in enumerate(welds):
         value=frame.at[index,'管段编号'];row['prefabrication_segment']=value if isinstance(value,str) else ''
 
 
@@ -75,6 +79,8 @@ def classify_jobs(service,jobs,*,on_invalid=None,progress=None):
             if job.get('table_errors'):raise InputError('导入焊口表尚未通过校验，请先修正后划分。')
             model=service.load_model(job)
             current,preserved=build_input(job,model,resolver,dimensions)
+            if not current and job['welds']:
+                raise InputError('当前焊口尚未与模型连接点关联，无法自动划分 S/F。')
         except InputError as error:
             if on_invalid is None:raise
             on_invalid(job,error);continue
@@ -98,7 +104,7 @@ def classify_jobs(service,jobs,*,on_invalid=None,progress=None):
 
 
 def apply_result(job,result,settings,project,start,count,manual,locked,traces,rule_count):
-    for local,row in enumerate(job['welds']):
+    for local,row in enumerate(model_rows(job['welds'])):
         index=start+local
         record=result.frame.iloc[index]
         if index not in locked:
@@ -110,16 +116,16 @@ def apply_result(job,result,settings,project,start,count,manual,locked,traces,ru
                    prefabrication_owners=[str(record['材料唯一码1']),str(record['材料唯一码2'])],
                    prefabrication_trace=traces[index])
     refresh_number_labels(job['welds'],WeldRules.model_validate(job['rules']))
-    shop=sum(row['classification']=='shop' for row in job['welds'])
+    classes = Counter(row['classification'] for row in job['welds'])
     report={'version':VERSION,'created_at':timestamp(),'settings':settings.model_dump(),
             'project_revision':project['revision'],'rule_count':rule_count,
-            'shop':shop,'field':count-shop,'unknown':0,'manual':manual,
-            'segments':len({(r['pipeline'],r['prefabrication_segment']) for r in job['welds'] if r['prefabrication_segment']}),
+            'shop':classes['shop'],'field':classes['field'],'unknown':classes['unknown'],'manual':manual,
+            'segments':len({(r['pipeline'],r['prefabrication_segment']) for r in job['welds'] if r.get('prefabrication_segment')}),
             'rules':dict(Counter(str(r) for r in result.frame.iloc[start:start+count]['规则'])),
             'weld_signature':weld_signature(job['welds']),
             'warnings':['未提供设备口坐标与设备位号关联，设备连接专用规则 S-F010、S-F031 未参与本次判断。']}
     job.update(prefabrication=settings.model_dump(),prefabrication_result=report,
                classification_version=VERSION,revision=job['revision']+1,
                artifacts=[],artifact_dir='',result=None,error='',status='ready' if job['pages'] else 'needs_engine')
-    job['summary']['unclassified']=0
+    job['summary']['unclassified']=classes['unknown']
     return job

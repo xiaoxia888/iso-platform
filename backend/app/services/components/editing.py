@@ -26,6 +26,9 @@ def edit_object(service,key,object_id,values,revision):
                 if not page or not all(isinstance(location.get(k),(int,float)) and math.isfinite(location[k]) for k in ['x_mm','y_mm']):raise InputError('图页或坐标无效。')
                 if not(0<=location['x_mm']<=page['width_mm'] and 0<=location['y_mm']<=page['height_mm']):raise InputError('人工定位坐标超出图幅。')
                 row.update(location={k:location[k] for k in ['page','x_mm','y_mm']}|{'method':'manual'},location_status='manual')
+                if row.get('xyz_mm') is None:
+                    from app.services.table_locations import bind_imported_component
+                    bind_imported_component(service, job, row)
         service.rebuild(job)
         job.update(revision=job['revision']+1,status='ready' if job['pages'] else 'needs_engine',error='')
         job['events'].append({'time':timestamp(),'message':f'已更新专项标注编号 {row["number"]}，请重新生成图纸。'})

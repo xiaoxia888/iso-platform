@@ -14,7 +14,7 @@ from tests.test_e3d import e3d_source
 
 
 class TemplateTests(TestCase):
-    def test_fixed_templates_preserve_geometry_units_and_enable_a_native_frame(self):
+    def test_fixed_templates_preserve_transfer_options_and_enable_a_native_frame(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for size, code in [('standard-a2', 2), ('standard-a3', 3)]:
@@ -23,6 +23,7 @@ class TemplateTests(TestCase):
                         rows = e3d_source().splitlines()
                         options = parse_idf(b'\n'.join(rows)).options
                         options[40] = bore_unit
+                        options[71] = 2
                         rows[:10] = [''.join(f'{value:8d}' for value in options[i:i+14]).encode() for i in range(0, 140, 14)]
                         source = b'\n'.join(rows)
                         before = parse_idf(source)
@@ -34,6 +35,7 @@ class TemplateTests(TestCase):
                         self.assertEqual(before.bore_unit, after.bore_unit)
                         self.assertEqual((after.options[13], after.options[17]), (code, 0))
                         self.assertEqual((after.options[70], after.options[73], after.options[78]), (17, 1, 1))
+                        self.assertEqual(after.options[71], before.options[71])
                         self.assertFalse(any(r.code == 3 for r in after.records))
                         self.assertEqual(audit['effective_options'], after.options)
                         if size == 'standard-a3':

@@ -8,7 +8,7 @@ import shutil
 import uuid
 
 from app.domain.models import InputError
-from app.domain.location_state import end_weld_ids
+from app.domain.location_state import end_weld_ids, model_rows
 from app.domain.rules import WeldRules
 from app.domain.templates import drawing_template
 from app.services.storage import timestamp
@@ -49,8 +49,12 @@ def restore_job(service, job, engine, *, project=None):
     if job.get('idf_sections'):
         audit = restore_sections(source, parse_idf(source), job, engine, settings, password, engine_directory, options)
     else:
+        welds = model_rows(job['welds'])
+        objects = [row for row in job.get('component_objects', []) if row.get('enabled')]
+        if not welds and not model_rows(objects) and (job['welds'] or objects):
+            options['allow_empty_hits'] = True
         _, audit = engine(source, job['name'], settings, password, engine_directory,
-                          welds=deepcopy(job['welds']), **options)
+                          welds=deepcopy(welds), **options)
     audit['end_weld_ids'] = sorted(end_weld_ids(job))
     generated = directory/'generated'/engine_directory.name
     generated.mkdir(parents=True)
@@ -128,7 +132,7 @@ def render_job(service, job, renderer):
         raise InputError(f"已编号 {len(active_welds)} 个焊口，但全部未定位，未发布只有底图的出图结果。"
                          '请检查是否提供全部图页的 PLT／HIT，或在焊口表中人工定位；原图仍可预览。')
     enabled=[row for row in job.get('component_objects',[]) if row.get('enabled')]
-    if enabled and not job['welds'] and not any(row.get('location') for row in enabled):
+    if enabled and not active_welds and not any(row.get('location') for row in enabled):
         raise InputError('启用的专项标注全部未定位，请先在元件表中核对定位。')
     directory = service.store.directory(job['id'])
     model, sheets = service.load(job)
@@ -142,7 +146,7 @@ def render_job(service, job, renderer):
     if job['mode'] == 'paired' and cut_rows:
         try:
             sheets, edited_files, drawing_pieces, printed_rows, omitted_rows = build_paired_cut_edits(
-                model, sheets, job['welds'], cut_rows, job['bundle_dir'])
+                model, sheets, model_rows(job['welds']), cut_rows, job['bundle_dir'])
         except InputError as error:
             cut_review = CUT_REVIEW_PREFIX + str(error)
             job['warnings'].append(cut_review)

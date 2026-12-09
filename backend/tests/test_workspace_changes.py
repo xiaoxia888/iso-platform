@@ -140,6 +140,145 @@ class WorkspaceChangeTests(TestCase):
         self.assertEqual([r['number'] for r in job['welds']],['IDF-1','IDF-2','IDF-3'])
         self.assertEqual(job['status'],'needs_engine')
 
+    def test_single_number_only_import_survives_base_plot_and_manual_location(self):
+        from unittest.mock import patch
+        from tests.test_native_bundle import native_files
+
+        job = self.service.create('restore', [('TEST.idf', idf())])
+        original, = job['welds']
+        self.assertEqual(original['number'], '')
+        path = '/api/projects/default/weld-table'
+        response = self.client.post(path+'/preview', data={'job_id': job['id']},
+                                    files={'file': ('welds.csv', '管线号,焊口号\n/test,26\n'.encode('utf-8'))})
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        self.assertEqual((preview['comparison']['awaiting_location'], preview['comparison']['errors']), (1, []))
+        self.assertEqual(preview['rows'][0]['焊点位置'], '')
+        response = self.client.post(path+'/import', json={
+            'job_id': job['id'], 'import_id': preview['id'], 'revision': preview['job_revision'],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        placeholder, = response.json()['welds']
+        self.assertIsNone(placeholder['xyz_mm'])
+
+        def engine(data, pipeline, values, password, directory, **kwargs):
+            self.assertEqual(kwargs['welds'], [])
+            self.assertTrue(kwargs['allow_empty_hits'])
+            directory.mkdir(parents=True)
+            native_files(directory)
+            return [], {}
+
+        with (patch('app.services.jobs.restore_idf', side_effect=engine) as restore,
+              patch.object(self.service.settings, 'password', return_value='test'),
+              patch('app.services.job_execution.engine_workspace_root', return_value=self.service.store.root/'engine')):
+            self.service.execute(job['id'], 'draw')
+            base = self.service.store.get(job['id'])
+            self.assertTrue(base['pages'], base['error'])
+            self.assertIn('全部未定位', base['error'])
+            self.assertIsNone(base['result'])
+            self.service.edit_weld(job['id'], placeholder['weld_id'],
+                                   {'location': {'page': 1, 'x_mm': 70, 'y_mm': 80}}, base['revision'])
+            self.service.execute(job['id'], 'draw')
+            self.assertEqual(restore.call_count, 1)
+        drawn = self.service.store.get(job['id'])
+        self.assertEqual(drawn['result']['annotated'], 1, drawn['error'])
+        self.assertEqual(self.service.working_idf(job['id']), idf())
+        self.service.execute(job['id'], 'parse')
+        saved = self.service.store.get(job['id'])
+        row, = saved['welds']
+        self.assertEqual((row['weld_id'], row['number'], row['xyz_mm']),
+                         (placeholder['weld_id'], '26', None))
+        self.assertEqual(row['location'], {'page': 1, 'x_mm': 70, 'y_mm': 80, 'method': 'manual'})
+        self.assertEqual(saved['table_errors'], [])
+
+    def test_scope_import_matches_existing_numbers_and_keeps_optional_values(self):
+        source = idf([geometry(100, (4500, 0, 0), (5500, 0, 0), material=1)]).replace(b'TEST', b'A')
+        job = self.pipe('A', data=source)
+        other = self.pipe('B')
+        old = job['welds'][0]
+        self.service.edit_weld(job['id'], old['weld_id'],
+                               {'number': '007', 'classification': 'shop'}, job['revision'])
+        scope = self.scope(kind='site', node_id=self.site['id'])
+        data = '管线号,焊口号\nA,007\nA,26\n'.encode('utf-8')
+        response = self.client.post('/api/workspace/tables/preview',
+                                    data={'scope': scope.model_dump_json(), 'kind': 'welds'},
+                                    files={'file': ('welds.csv', data)})
+        self.assertEqual(response.status_code, 200, response.text)
+        preview = response.json()
+        self.assertEqual(preview['errors'], [])
+        self.assertEqual(preview['rows'][0]['awaiting_location'], 1)
+        response = self.client.post('/api/workspace/tables/import', json={'import_id': preview['id']})
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.service.store.get(job['id'])
+        row, extra = saved['welds']
+        self.assertEqual((row['number'], row['classification'], row['kind'], row['xyz_mm']),
+                         ('007', 'shop', old['kind'], old['xyz_mm']))
+        self.assertEqual(row['details']['焊接材料1'], old['details']['焊接材料1'])
+        self.assertEqual(self.service.store.get(other['id']), other)
+        self.assertEqual((extra['number'], extra['xyz_mm'], extra['location']), ('26', None, None))
+        self.service.edit_weld(job['id'], extra['weld_id'],
+                               {'location': {'page': 1, 'x_mm': 71, 'y_mm': 92}}, saved['revision'])
+        self.service.execute(job['id'], 'draw')
+        drawn = self.service.store.get(job['id'])
+        self.assertEqual(drawn['result']['annotated'], 2, drawn['error'])
+
+    def test_manual_weld_location_links_to_a_unique_model_anchor(self):
+        job = self.pipe('TEST')
+        original, = job['welds']
+        self.assertTrue(original['location'])
+        scope = self.scope(kind='pipelines', job_ids=[job['id']])
+        preview = stage(self.service, scope, 'welds', 'new.csv', '管线号,焊口号\nTEST,26\n'.encode('utf-8'))
+        self.assertEqual(preview['rows'][0]['awaiting_location'], 1)
+        commit(self.service, preview['id'])
+        job = self.service.store.get(job['id'])
+        pending, = job['welds']
+        anchor = {name: original['location'][name] for name in ('page', 'x_mm', 'y_mm')}
+        self.service.edit_weld(job['id'], pending['weld_id'], {'location': anchor}, job['revision'])
+        saved, = self.service.number_welds_batch([job['id']])
+        row, = saved['welds']
+        self.assertEqual((row['number'], row['xyz_mm'], row['kind'], row['location_status']),
+                         ('26', original['xyz_mm'], original['kind'], 'manual'))
+        self.assertEqual(saved['imported_rows'][0]['xyz_mm'], original['xyz_mm'])
+
+    def test_number_only_components_can_be_located_and_survive_reparse(self):
+        job = self.pipe('A')
+        scope = self.scope(kind='pipelines', job_ids=[job['id']])
+        for kind, number, column in (('valve', 'V9', '阀门号'), ('flange', 'FL9', '法兰编号'),
+                                     ('support', 'SP9', '支架编号')):
+            data = f'管线号,{column}\nA,{number}\n'.encode('utf-8')
+            preview = stage(self.service, scope, kind, kind+'.csv', data)
+            self.assertEqual(preview['errors'], [])
+            self.assertEqual(preview['rows'][0]['awaiting_location'], 1)
+            commit(self.service, preview['id'])
+            latest = self.service.store.get(job['id'])
+            row, = [row for row in latest['component_objects'] if row['object_type'] == kind]
+            self.assertEqual((row['number'], row['xyz_mm'], row['location']), (number, None, None))
+            location = {'page': 1, 'x_mm': 70 + 20*len(latest['component_objects']), 'y_mm': 120}
+            edit_object(self.service, job['id'], row['object_id'], {'location': location}, latest['revision'])
+        self.service.execute(job['id'], 'parse')
+        self.service.execute(job['id'], 'draw')
+        drawn = self.service.store.get(job['id'])
+        self.assertEqual(drawn['result']['component_annotations'], 3, drawn['error'])
+        self.assertTrue(all(row['location_status']=='manual' and row['xyz_mm'] is None for row in drawn['component_objects']))
+
+    def test_shared_number_can_be_disambiguated_with_type_or_coordinate(self):
+        from app.domain.rules import WeldRules
+        source = idf([geometry(120, (4500, 0, 0), (4500, 0, 0), skey='SW')])
+        public = self.service.create('restore', [('TEST.idf', source)], rules=WeldRules(weld_type_number_mode='all'))
+        job, = self.service.number_welds_batch([public['id']])
+        self.assertEqual({(row['number'], row['kind']) for row in job['welds']}, {('1', 'bw'), ('1', 'sw')})
+        scope = self.scope(kind='pipelines', job_ids=[job['id']])
+        preview = stage(self.service, scope, 'welds', 'ambiguous.csv', '管线号,焊口号\nTEST,1\n'.encode('utf-8'))
+        self.assertEqual(preview['errors'], [])
+        self.assertEqual(preview['rows'][0]['awaiting_location'], 1)
+        for contents in ('管线号,焊口号,焊接类型\nTEST,1,sw\n',
+                         '管线号,焊口号,焊点位置\nTEST,NEW,"4500,0,0"\n'):
+            preview = stage(self.service, scope, 'welds', 'resolved.csv', contents.encode('utf-8'))
+            self.assertEqual(preview['errors'], [])
+        commit(self.service, preview['id'])
+        row, = self.service.store.get(job['id'])['welds']
+        self.assertEqual((row['number'], row['kind']), ('NEW', 'sw'))
+
     def test_zone_import_retains_a_threaded_continuation_after_renumbering(self):
         scope = self.scope(kind='zone', node_id=self.z1['id'])
         other = self.pipe('UNMENTIONED')

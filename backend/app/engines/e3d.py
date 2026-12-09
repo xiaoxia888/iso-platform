@@ -6,11 +6,13 @@ import unicodedata
 from app.domain.models import InputError
 from app.domain.branches import WALL_KINDS
 from app.domain.geometry import segment_distance
+from app.parsers.idf_fields import REPORT_FILE_RECORDS
 from app.parsers.text import decode_text,decode_pdms_text
 from app.engines.weld_locators import WELD_LOCATOR_PROTOCOL, locator_owner, return_locator_line
 
 UNSAFE_TEXT = re.compile(r'\S*[^\x00-\x7f\s]\S*|\S*&\S*')
 NO_LOCATOR = {'pipe', 'gasket', 'bolt'}
+PASSTHROUGH_TEXT_CODES = {-5, -6, -39, -73, -102, -103, -105, -119, *REPORT_FILE_RECORDS}
 
 
 def token_pattern(labels):
@@ -61,8 +63,7 @@ def locator_records(reference, point, origin, kind):
 def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False, preserve_native_text=False):
     is_e3d = not preserve_native_text and model.exporter.startswith('AVEVA E3D')
     has_localized_text = not preserve_native_text and any(record.code < 0 and not decode_pdms_text(record.text).isascii()
-                             for record in model.records
-                             if record.code not in {-5, -6, -39, -73, -102, -103, -105, -119})
+                             for record in model.records if record.code not in PASSTHROUGH_TEXT_CODES)
     if not is_e3d and not has_localized_text and not ensure_weld_locators:
         return data, {}
     source_text = '\n'.join(record.text for record in model.records if record.code < 0)
@@ -94,7 +95,7 @@ def prepare_ascii_transfer(data, model, welds=(), *, ensure_weld_locators=False,
     for record in model.records:
         if not truetype:
             continue
-        if record.code < 0 and record.code not in {-5, -6, -39, -73, -102, -103, -105, -119}:
+        if record.code < 0 and record.code not in PASSTHROUGH_TEXT_CODES:
             content = decode_pdms_text(record.text)
             if record.code == -21:
                 # Native BOM columns wrap words, not oversized placeholder IDs.

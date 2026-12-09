@@ -7,6 +7,10 @@ OLD_CUT_REVIEW_NOTES=frozenset({'新增分段焊口，图纸定位需同时核�
     '切点按相邻已确认焊口或元件在同页原生管轴上插值，保留 PLT 底图，需复核。'})
 
 
+def model_rows(rows):
+    return [row for row in rows if row.get('xyz_mm') is not None]
+
+
 def automatic_cut_location(row):
     location=row.get('location')
     return bool(location and row.get('kind')=='bw' and row.get('source')!='explicit'

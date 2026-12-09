@@ -41,7 +41,7 @@ from app.services.material_numbering import bind_material_numbers
 from app.services.material_pieces import material_pieces
 from app.services.projects import Projects
 from app.services.profiles import profile_changed, profile_snapshot, project_drawing_template
-from app.services.weld_imports import WeldImports, reconcile, overlay_imported_fields
+from app.services.weld_imports import WeldImports, compare_import, reconcile, overlay_imported_fields
 from app.services.weld_details import enrich_welds
 from app.services.weld_checks import branch_location_conflicts
 from app.services.numbering import validate_numbers,refresh_number_labels
@@ -356,6 +356,7 @@ class Jobs:
         if job.get('imported_rows'):
             comparison = reconcile(model, welds, job['imported_rows'], previous=job['welds'],authoritative=job.get('weld_table_authoritative',False))
             welds = comparison.pop('rows')
+            comparison.pop('resolved_rows')
             job['table_errors'] = comparison['errors']
             job['import_comparison'] = comparison
         enrich_welds(model, welds, resolver, self.materials.dimensions(), cuts=cuts)
@@ -496,17 +497,14 @@ class Jobs:
             record = self.store.entity('weld-import',import_id)
             if record['project_id']!=job['project_id']:raise InputError('导入表不属于当前项目。')
             model,_=self.load(job)
-            cuts=job.get('segmentation',{}).get('cuts',pipe_cut_rows(job['welds']))
-            generated,_=build_welds(model,WeldRules.model_validate(job['rules']),resolver=self.materials.resolver(),
-                                    split_plan=cuts,boundaries=job.get('end_weld_plan', []))
-            comparison=reconcile(model,generated,record['rows'],authoritative=True)
+            comparison=compare_import(model, job, record['rows'], self.materials.resolver())
             if comparison['errors']:raise InputError('；'.join(comparison['errors'][:8]))
-            job.update(imported_rows=[row for row in record['rows'] if row['cells']['管线号']==job['name']],weld_table_authoritative=True,table_import_id=import_id,welds=comparison['rows'])
-            if job['mode']=='restore':job.update(bundle_dir='',generated_inputs=[],engine_audit={})
+            job.update(imported_rows=comparison['resolved_rows'],weld_table_authoritative=True,table_import_id=import_id,welds=comparison['rows'])
+            self.invalidate_imported_cut_base(job)
             self.rebuild(job)
             job['revision']+=1
             job.update(status='ready' if job['pages'] else 'needs_engine',error='')
-            event(job,f'已应用导入焊口表：{comparison["count"]} 个焊口，保留表内编号及分类。')
+            event(job,f'已应用导入焊口表，共 {comparison["count"]} 个焊口。')
         return public_job(self.store.mutate(job_id,update))
 
     def reset_import(self, job_id, revision):
@@ -610,6 +608,10 @@ class Jobs:
                         raise InputError('人工定位坐标超出了图幅。')
                     row['location'] = {key: location[key] for key in ('page', 'x_mm', 'y_mm')} | {'method': 'manual'}
                     row['location_status'] = 'manual'
+                    if row.get('xyz_mm') is None:
+                        from app.services.table_locations import bind_imported_weld
+                        if bind_imported_weld(self, job, row):
+                            self.rebuild(job)
             job['revision'] += 1
             job['artifacts'], job['artifact_dir'], job['result'] = [], '', None
             job['status'] = 'ready' if job['pages'] else 'needs_engine'
@@ -690,9 +692,13 @@ class Jobs:
             return
         known = set(job.get('engine_audit', {}).get('weld_references', {}))
         known.update(row['weld_id'] for row in job['welds'] if row.get('location'))
-        if not native_cuts_match(job) or any(row['weld_id'] not in known for row in job['welds']):
+        if not native_cuts_match(job) or any(row['weld_id'] not in known and row.get('xyz_mm') is not None for row in job['welds']):
             job.update(bundle_dir='', generated_inputs=[], engine_audit={})
             self.rebuild(job)
+
+    def invalidate_imported_cut_base(self, job):
+        if job['mode'] == 'restore' and not native_cuts_match(job):
+            job.update(bundle_dir='', generated_inputs=[], engine_audit={})
 
     def classifications(self, job_id, mapping, revision, version='external'):
         def update(job):
@@ -790,6 +796,9 @@ class Jobs:
                 self.require_materials(job)
                 if action == 'restore' or (action == 'draw' and self.needs_native(job)):
                     job = restore_job(self, job, restore_idf, project=project)
+                    if action == 'draw':
+                        job['status'] = 'rendering'
+                        self.store.save(job)
                 if action != 'restore':
                     if recover_pipeline(self, job):
                         self.store.save(job)

@@ -72,7 +72,7 @@ def owner_pair(model, row, tubes):
 
 
 def tube_weld_fraction(group, weld):
-    if weld['kind'] != 'bw':
+    if weld['kind'] != 'bw' or weld.get('xyz_mm') is None:
         return None
     if weld.get('source') == 'split':
         owners = weld.get('stock_component_ids') or weld.get('component_ids', ())
@@ -138,6 +138,9 @@ def enrich_welds(model, welds, resolver, dimensions, *, cuts=()):
     tubes=physical_tubes(model,geometry_welds)
     sizes={round(row['dn'],4):row for row in dimensions}
     for row in welds:
+        if row.get('xyz_mm') is None:
+            row.update(sides=[], details={})
+            continue
         pair=owner_pair(model,row,tubes)
         split=False
         if len(pair)==1 and pair[0].id in tubes and row['kind']=='bw':

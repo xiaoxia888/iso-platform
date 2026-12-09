@@ -43,7 +43,7 @@ export function DrawingPreview({ job, selectedWeld, viewTarget,disabled, onCance
   }, [selectedWeld?.weld_id, job.id])
   useEffect(() => { if (!selectedWeld) setAnnotated(hasAnnotated) }, [job.id,hasAnnotated])
   const page = job.pages.find(page => page.number === pageNumber) || job.pages[0]
-  if (!page) return <Empty><EmptyHeader><EmptyTitle>尚未生成图纸</EmptyTitle><EmptyDescription>点击“生成图纸”即可出图，所需 PLT／HIT 会自动准备。</EmptyDescription></EmptyHeader></Empty>
+  if (!page) return <Empty><EmptyHeader><EmptyTitle>尚未生成图纸</EmptyTitle><EmptyDescription>请先点击「生成图纸」。底图就绪后即可定位。</EmptyDescription></EmptyHeader></Empty>
   const preview = api.drawingPreview(job, page.number, annotated, zoom >= 1.75)
   const fallback = annotated && job.artifacts.includes(`page-${page.number}.svg`)
     ? api.file(job, `page-${page.number}.svg`) : `/api/jobs/${job.id}/preview/${page.number}?revision=${job.revision}`

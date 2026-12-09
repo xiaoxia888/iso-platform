@@ -18,6 +18,8 @@ def apply_template(data, template_id='source'):
     options[40] = source.options[40]
     options[41] = source.options[41]
     options[70], options[73] = 17, 1  # Native PDF/DXF and HIT
+    # Some native transfers finish their reports without plotting if word 72 is cleared.
+    options[71] = source.options[71]
     options[78] = source.options[78]  # Keep the adapter's TrueType mode, if used.
     rows = data.removeprefix(b'\xef\xbb\xbf').splitlines()
     header = [''.join(f'{value:8d}' for value in options[i:i+14]).encode('ascii') for i in range(0, 140, 14)]

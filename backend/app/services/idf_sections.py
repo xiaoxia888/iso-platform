@@ -7,16 +7,18 @@ import math
 from app.domain.branches import is_wall_branch
 from app.domain.connections import EXPLICIT_PORT_TOLERANCE_MM, SUPPORT_KEYS
 from app.domain.geometry import segment_distance
+from app.domain.location_state import model_rows
 from app.domain.material_takeoff import auxiliary_tube_ids
 from app.domain.models import InputError
 from app.parsers.idf import parse_idf
+from app.parsers.idf_fields import LAYOUT_RECORD_CODES
 from app.services.fabrication_details import fastener_owners
 from app.services.fabrication_idf import COMPONENT_CODES, END_RECORDS, raw_records
 
 
 PORT_TOLERANCE = .15
 NEIGHBOUR_CELLS = tuple(product((-1, 0, 1), repeat=3))
-ANCILLARY_CODES = {0, 3, 148, 149, 151, 152, 153, 160, 161, 200, 201, 300, 301, 501, 502, 999}
+ANCILLARY_CODES = {0, *LAYOUT_RECORD_CODES, 148, 149, 151, 152, 153, 160, 161, 200, 201, 300, 301, 501, 502, 999}
 
 
 def section_owners(sections):
@@ -178,7 +180,7 @@ def row_sections(rows, model, sections):
     """Assign an original weld row using component identity before a point fallback."""
     owners = section_owners(sections)
     assigned = [[] for _ in sections]
-    for row in rows:
+    for row in model_rows(rows):
         ids = set(row.get('stock_component_ids', ())) | set(row['component_ids'])
         candidates = {owners[key] for key in ids if key in owners}
         if not candidates:

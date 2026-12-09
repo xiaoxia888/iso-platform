@@ -6,6 +6,7 @@ import math
 
 from app.domain.branches import WALL_KINDS, is_wall_branch
 from app.domain.geometry import interpolate, point_key, segment_distance, stable_id
+from app.domain.location_state import model_rows
 from app.domain.material_takeoff import auxiliary_tube_ids
 from app.domain.models import Component, InputError, Point3
 from app.services.components.joints import gasket_bolts
@@ -217,7 +218,7 @@ def fastener_owners(model, aliases):
 
 
 def partition_details(model, job, inch_sizes):
-    welds = job['welds']
+    welds = model_rows(job['welds'])
     if not welds:
         raise InputError('没有可用于划分详图的焊口。')
     unclassified = sum(row.get('classification') not in SHOP_FIELD for row in welds)

@@ -4,12 +4,8 @@ from pydantic import BaseModel, Field
 
 from app.api.schemas import Revision
 from app.domain.models import InputError
-from app.domain.rules import WeldRules
 from app.domain.weld_table import FIELDS
-from app.engines.pipe_cuts import pipe_cut_rows
-from app.services.jobs import require_idle
-from app.services.weld_imports import reconcile
-from app.services.welds import build_welds
+from app.services.weld_imports import compare_import, rows_for_pipeline
 
 router=APIRouter(prefix='/api')
 
@@ -39,13 +35,12 @@ async def preview_import(project_id: str,request: Request,file: UploadFile=File(
         job=jobs.store.get(job_id)
         if job.get('project_id')!=project_id:raise InputError('任务不属于当前项目。')
         model,_=jobs.load(job)
-        cuts=job.get('segmentation',{}).get('cuts',pipe_cut_rows(job['welds']))
-        generated,_=build_welds(model,WeldRules.model_validate(job['rules']),resolver=jobs.materials.resolver(),
-                                split_plan=cuts,boundaries=job.get('end_weld_plan', []))
-        comparison=reconcile(model,generated,record['rows'],authoritative=True)
+        comparison=compare_import(model, job, record['rows'], jobs.materials.resolver())
         comparison.pop('rows')
+        resolved = {row['line']: row['cells'] for row in comparison.pop('resolved_rows')}
         result.update(comparison=comparison,job_revision=job['revision'])
-        result['rows']=[row['cells'] for row in record['rows'] if row['cells']['管线号']==model.name][:10]
+        result['rows'] = [resolved.get(row['line'], row['cells'])
+                          for row in rows_for_pipeline(record['rows'], model.name)[:10]]
     return result
 
 

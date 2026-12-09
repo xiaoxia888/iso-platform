@@ -6,7 +6,7 @@ from app.domain.geometry import segment_distance
 from app.domain.material_takeoff import auxiliary_tube_ids
 from app.domain.models import InputError
 from app.parsers.idf import parse_idf
-from app.parsers.idf_fields import integer_fields, component_fields
+from app.parsers.idf_fields import LAYOUT_RECORD_CODES, integer_fields, component_fields
 
 GEOMETRY_WIDTHS = (10, 10, 10, 12, 10, 10, 8, 10)
 
@@ -29,7 +29,7 @@ def normalize_transfer_fields(data, model):
         if record.start is not None:
             values, _, _ = component_fields(record.text)
             text = format_geometry_values(record.code, values, ',' + record.text.split(',', 1)[1])
-        elif record.code in {3, 502}:
+        elif record.code in LAYOUT_RECORD_CODES or record.code == 502:
             values = integer_fields(record.text, 13, ((8,) * 13, (10,) * 13))
             text = f'{record.code:5d} ' + integer_columns(values, (8,) * 13)
         elif record.code == 501:

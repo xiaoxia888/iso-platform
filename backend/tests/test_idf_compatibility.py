@@ -102,6 +102,50 @@ class IdfCompatibilityTests(unittest.TestCase):
             record = next(r for r in model.records if r.code == 120 and r.start[0] != 0)
             self.assertEqual(record.start[:2], tuple(v / 100 for v in values[:2]))
 
+    def test_pdms_layout_record_four_is_preserved_for_native_drawing(self):
+        values = (3, 0, 0, 210, 4, 100, 20, 1, 0, 0, 0, 0, 0)
+        native_row = ('    4 ' + ''.join(f'{value:8d}' for value in values)).encode('ascii')
+        original = idf()
+        components = parse_idf(original).components
+        for width in (8, 10):
+            with self.subTest(width=width), TemporaryDirectory() as temp:
+                lines = original.splitlines()
+                row = ('    4 ' + ''.join(f'{value:{width}d}' for value in values)).encode('ascii')
+                lines.insert(10, row)
+                source = b'\r\n'.join(lines) + b'\r\n'
+                model = parse_idf(source)
+                record, = [record for record in model.records if record.code == 4]
+                self.assertEqual(record.text, row[6:].decode('ascii'))
+                self.assertIsNone(record.start)
+                self.assertFalse(model.warnings)
+                self.assertEqual([(part.kind, part.ports, part.material) for part in model.components],
+                                 [(part.kind, part.ports, part.material) for part in components])
+                prepared = prepare_transfer(source, Path(temp), Path(temp)).read_bytes()
+                self.assertIn(native_row, prepared.splitlines())
+
+    def test_incomplete_pdms_layout_record_four_is_rejected(self):
+        with self.assertRaisesRegex(InputError, '版面记录 4 无效'):
+            parse_idf(idf(['    4        3       0']))
+
+    def test_saved_report_paths_are_redirected_to_the_engine_directory(self):
+        destinations = {-104: 'matc', -108: 'matl', -112: 'supp'}
+        source_paths = {code: f'/D:/旧项目/ISO/{name}' for code, name in destinations.items()}
+        header = [text(code, path) for code, path in source_paths.items()]
+        source = idf().replace(b'   -6 TEST', '\n'.join([*header, text(-6, 'TEST')]).encode('utf-8'))
+        for preserve_native in (False, True):
+            with self.subTest(preserve_native=preserve_native), TemporaryDirectory() as temp:
+                directory = Path(temp)
+                audit = {}
+                transfer = prepare_transfer(source, directory, directory, audit, preserve_native=preserve_native)
+                original = {row.code: row.text for row in parse_idf(source).records}
+                working = {row.code: row.text for row in parse_idf(transfer.read_bytes()).records}
+                for code, filename in destinations.items():
+                    self.assertEqual(original[code], source_paths[code])
+                    self.assertEqual(working[code], '/' + (directory/filename).as_posix())
+                self.assertFalse(audit.get('localized_labels'))
+                if preserve_native:
+                    self.assertEqual(working[-103], original[-103])
+
     def test_malformed_symbol_records_and_short_component_tails_fail_explicitly(self):
         for line in ['  501 JFFL,NC**,NONE,1 2', '  502 1 2 word',
                      '  130 0 0 0 0 0 0 25 1,0,VTSW,0 1']:

@@ -6,6 +6,7 @@ import math
 import re
 
 from app.domain.geometry import interpolate, point_key, segment_distance, stable_id
+from app.domain.location_state import model_rows
 from app.domain.models import InputError, Pipeline
 from app.domain.rules import WeldRules, display_number
 from app.domain.branches import is_wall_branch, WALL_KINDS
@@ -251,6 +252,8 @@ def topology_order(model: Pipeline, welds: list[dict], *, start_weld_id=None, fo
 
 
 def order_welds(model, rows, rules, *, start_weld_id=None):
+    unbound = [row for row in rows if row.get('xyz_mm') is None]
+    rows = model_rows(rows)
     mode = rules.numbering_order
     order = topology_order(model, rows, start_weld_id=start_weld_id, follow_ports=mode == 'flow')
     if mode == 'flow':
@@ -260,10 +263,11 @@ def order_welds(model, rows, rules, *, start_weld_id=None):
                                            branch_first=mode == 'branch-first', start_weld_id=start_weld_id)
     if start_weld_id and (not result or result[0]['weld_id'] != start_weld_id):
         warnings.append(START_REVIEW)
-    return result, warnings
+    return [*result, *unbound], warnings
 
 
 def build_welds(model: Pipeline, rules: WeldRules, previous=(), classifier: WeldClassifier | None = None, resolver=None, *, split_plan=None,number=True,boundaries=None,start_weld_id=None):
+    previous = model_rows(previous)
     nodes = defaultdict(list)
     support_points = [point for component in model.components if component.kind == 'support' for point in component.ports]
     supports = {point_key(point, 1) for point in support_points}

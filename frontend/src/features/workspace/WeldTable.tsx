@@ -49,7 +49,7 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
   const [scope,setScope]=useState('all')
   const query = search.trim().toLowerCase()
   const rows = job.welds.filter(weld => matchesScope(weld, scope) && (!query ||
-    `${weld.number} ${weld.kind} ${kindLabels[weld.kind]} ${weld.other_pipeline ?? ''} ${Object.values(weld.cells || {}).join(' ')}`.toLowerCase().includes(query)))
+    `${weld.number} ${weld.kind} ${weld.kind && kindLabels[weld.kind]} ${weld.other_pipeline ?? ''} ${Object.values(weld.cells || {}).join(' ')}`.toLowerCase().includes(query)))
   const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length/limit)))
   const visibleRows = rows.slice((currentPage-1)*limit, currentPage*limit)
   const originHint = job.import_comparison
@@ -81,14 +81,14 @@ export function WeldTable({ job, disabled, onReset, onClassify, onLocate, onEdit
       <TableHead className={label === '焊点编号' ? 'weld-number' : undefined}>{label}</TableHead>
       {label === '焊点编号' ? <><TableHead>相邻管线</TableHead><TableHead>标注检查</TableHead></> : null}
     </Fragment>)}<TableHead>操作</TableHead></TableRow></TableHeader>
-      <TableBody>{visibleRows.map(weld => <TableRow key={weld.weld_id} data-focused={focus?.object_id===weld.weld_id||undefined} data-cross-line-supplement={weld.cross_line_supplement||undefined} title={[`${kindLabels[weld.kind]}连接（${weld.kind.toUpperCase()}）`, ...weld.review_notes].join('；')}>
+      <TableBody>{visibleRows.map(weld => <TableRow key={weld.weld_id} data-focused={focus?.object_id===weld.weld_id||undefined} data-cross-line-supplement={weld.cross_line_supplement||undefined} title={[weld.kind && `${kindLabels[weld.kind]}连接（${weld.kind.toUpperCase()}）`, ...weld.review_notes].filter(Boolean).join('；')}>
         {job.weld_columns.map(label => {
           const value = weldCellText(label, weld.cells?.[label])
           if (label === '焊点编号') {
             return <Fragment key={label}>
               <TableCell className="weld-number" title={weld.number || '待编号'}>
                 <span>{weld.number || '—'}</span>
-                <small title={kindLabels[weld.kind]}>{weld.kind.toUpperCase()}</small>
+                {weld.kind ? <small title={kindLabels[weld.kind]}>{weld.kind.toUpperCase()}</small> : null}
               </TableCell>
               <TableCell className="weld-cross-line" title={weld.other_pipeline}>
                 {weld.cross_line_supplement ? <Badge variant="outline">跨线补焊</Badge> : null}

@@ -1,6 +1,7 @@
 """Translate IDF topology to the supplied algorithm's two-sided weld records."""
 from copy import deepcopy
 
+from app.domain.location_state import model_rows
 from app.domain.models import InputError
 from app.domain.weld_table import table_cells
 from app.services.weld_details import enrich_welds
@@ -13,7 +14,7 @@ TYPE_WORDS={'pipe':'管子 PIPE','elbow':'弯头 ELBOW','bend':'弯头 ELBOW','t
 
 def build_input(job,model,resolver,dimensions):
     # Re-enrich a copy so old saved tasks gain current physical-piece identities.
-    welds=deepcopy(job['welds'])
+    welds=deepcopy(model_rows(job['welds']))
     enrich_welds(model,welds,resolver,dimensions)
     overlay_imported_fields(welds)
     parts={part.id:part for part in model.components}

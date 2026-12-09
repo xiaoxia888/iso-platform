@@ -15,7 +15,7 @@ CUT_PROTOCOL = 'physical-pipe-cuts-v2'
 
 
 def pipe_cut_rows(welds):
-    return [row for row in welds if row['kind']=='bw' and row['source']!='explicit' and
+    return [row for row in welds if row.get('xyz_mm') is not None and row['kind']=='bw' and row['source']!='explicit' and
             (row['source'] in {'split','imported'} or row.get('stock_ends_mm'))]
 
 
