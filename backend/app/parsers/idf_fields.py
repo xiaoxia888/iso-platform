@@ -4,6 +4,7 @@ from app.domain.models import InputError
 LAYOUT_RECORD_CODES = {3, 4}
 REPORT_FILE_RECORDS = {-104: 'matc', -108: 'matl', -112: 'supp'}
 GEOMETRY_WIDTHS = ((10,10,10,12,10,10,8,10), (12,12,12,12,12,12,11,11))
+TEXT_RECORD_WIDTH = 13
 
 
 def integer_fields(text, count, widths=()):

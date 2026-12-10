@@ -288,7 +288,8 @@ def recover_pipeline(service, job, on_start=None):
         source = (service.store.directory(job['id']) / 'source.idf').read_bytes()
         with TemporaryDirectory(prefix='pdms_weld_recovery_', dir=engine_workspace_root()) as temporary:
             directory = Path(temporary)
-            arguments = {}
+            # A replay must match the existing paper layout, including its material column.
+            arguments = {'fit_material_code_column': synchronized and 'material_code_column_width' in job.get('engine_audit', {})}
             try:
                 if synchronized:
                     arguments.update(source_options=synchronized_options(service.store, job), locator_probe=True)

@@ -127,8 +127,9 @@ class AutomaticRecoveryTests(TestCase):
     def paired(self, name, *, shifted=False, engine_error=None):
         files = self.paired_files(name)
         plot = files[1][1]
-        def replay(_source, pipeline, _settings, _password, directory, *, welds):
+        def replay(_source, pipeline, _settings, _password, directory, *, welds, fit_material_code_column):
             self.assertEqual(pipeline, name)
+            self.assertFalse(fit_material_code_column)
             self.assertFalse(directory.exists())
             if engine_error:
                 raise engine_error

@@ -6,7 +6,7 @@ import unicodedata
 from app.domain.models import InputError
 from app.domain.branches import WALL_KINDS
 from app.domain.geometry import segment_distance
-from app.parsers.idf_fields import REPORT_FILE_RECORDS
+from app.parsers.idf_fields import REPORT_FILE_RECORDS, TEXT_RECORD_WIDTH
 from app.parsers.text import decode_text,decode_pdms_text
 from app.engines.weld_locators import WELD_LOCATOR_PROTOCOL, locator_owner, return_locator_line
 
@@ -27,7 +27,7 @@ def token_pattern(labels):
 
 
 def text_records(code, value):
-    chunks = [value[i:i+13] for i in range(0, len(value), 13)] or ['']
+    chunks = [value[i:i+TEXT_RECORD_WIDTH] for i in range(0, len(value), TEXT_RECORD_WIDTH)] or ['']
     return [f'{code:5d} '+chunks[0], *['   -1 '+chunk for chunk in chunks[1:]]]
 
 

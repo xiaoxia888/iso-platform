@@ -7,6 +7,52 @@ from tests.fixtures import geometry, idf, text
 
 
 class NativeOutputTests(TestCase):
+    def test_material_codes_set_the_needed_width_on_both_native_drawing_routes(self):
+        for template, preserve_native, code, width in (
+                ('standard-a2', False, '012345678901234567', 18),
+                ('standard-a3', False, 'P-CS', 8),
+                ('source', True, '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZABCDE', 41),
+                ('source', True, '012345678901234567', 25)):
+            with self.subTest(template=template, width=width), TemporaryDirectory() as temporary:
+                lines = idf().splitlines()
+                lines[1] = lines[1][:-8] + b'      25'
+                source = b'\n'.join(lines).replace(text(-20, 'P-CS').encode(), text(-20, code).encode()) + b'\n'
+                directory = Path(temporary)
+                audit = {}
+                transfer = prepare_transfer(source, Path('C:/PDMS'), directory, audit, template_id=template,
+                                            preserve_native=preserve_native)
+                plotted = parse_idf(transfer.read_bytes())
+                self.assertEqual(plotted.options[27], width)
+                self.assertEqual(audit['material_code_column_width'], width)
+                self.assertEqual(plotted.materials[1]['code'], code)
+                self.assertEqual(parse_idf(source).options[27], 25)
+
+    def test_material_codes_are_reflowed_into_native_continuations(self):
+        code = 'FS25S80C150A105AB165ZS8'
+        for split, preserve_native in ((19, False), (5, True)):
+            with self.subTest(split=split), TemporaryDirectory() as temporary:
+                records = f'  -20 {code[:split]}\n   -1 {code[split:]}'.encode()
+                source = idf().replace(text(-20, 'P-CS').encode(), records)
+                model = parse_idf(source)
+                audit = {}
+                payload = prepare_transfer(source, Path('C:/PDMS'), Path(temporary), audit,
+                                           preserve_native=preserve_native).read_bytes()
+                self.assertIn(text(-20, code).replace('\n', '\r\n').encode(), payload)
+                self.assertEqual(parse_idf(payload).materials, model.materials)
+                self.assertEqual(audit['material_code_column_width'], len(code))
+                self.assertTrue(audit['material_code_records_reflowed'])
+
+    def test_replay_can_keep_the_original_material_column_width_and_records(self):
+        records = b'  -20 012345678901234\n   -1 567'
+        source = idf().replace(text(-20, 'P-CS').encode(), records)
+        with TemporaryDirectory() as temporary:
+            audit = {}
+            payload = prepare_transfer(source, Path('C:/PDMS'), Path(temporary), audit,
+                                       fit_material_code_column=False).read_bytes()
+            self.assertEqual(parse_idf(payload).options[27], parse_idf(source).options[27])
+            self.assertIn(records.replace(b'\n', b'\r\n'), payload)
+            self.assertNotIn('material_code_column_width', audit)
+
     def test_weld_probe_leaves_native_connection_notes_with_the_weld(self):
         from app.domain.rules import WeldRules
         from app.services.welds import build_welds

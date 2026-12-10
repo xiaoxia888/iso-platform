@@ -6,9 +6,29 @@ from app.domain.geometry import segment_distance
 from app.domain.material_takeoff import auxiliary_tube_ids
 from app.domain.models import InputError
 from app.parsers.idf import parse_idf
-from app.parsers.idf_fields import LAYOUT_RECORD_CODES, integer_fields, component_fields
+from app.parsers.idf_fields import LAYOUT_RECORD_CODES, TEXT_RECORD_WIDTH, integer_fields, component_fields
 
 GEOMETRY_WIDTHS = (10, 10, 10, 12, 10, 10, 8, 10)
+MATERIAL_CODE_WIDTH_WORD = 27
+
+
+def material_code_column_width(options):
+    width = options[MATERIAL_CODE_WIDTH_WORD] if len(options) > MATERIAL_CODE_WIDTH_WORD else 0
+    return width if width > 0 else 8
+
+
+def longest_material_code(materials):
+    return max((len(row['code'].removeprefix('/')) for row in materials.values()), default=0)
+
+
+def oversized_material_code_records(lines, records):
+    """Find ASCII code records with data outside the native text field."""
+    for record, following in pairwise(records):
+        if record.code != -20 or not record.text.isascii():
+            continue
+        physical = slice(record.line - 1, following.line - 1)
+        if any(len(row[6:]) > TEXT_RECORD_WIDTH for row in lines[physical]):
+            yield record, physical
 
 
 def integer_columns(values, widths):

@@ -9,11 +9,13 @@ import time
 
 from app.domain.models import InputError
 from app.engines.batch import append_engine_messages, copy_redacted_output, run_batch
-from app.engines.e3d import prepare_ascii_transfer
+from app.engines.e3d import prepare_ascii_transfer, text_records
 from app.engines.localized_text import normalize_pdf_pages, restore_unicode
 from app.engines.templates import apply_template
 from app.engines.pipe_cuts import embed_pipe_cuts, restore_original_ids
-from app.engines.idf_format import arrange_pipe_start_supports, normalize_transfer_fields, normalize_working_geometry
+from app.engines.idf_format import (MATERIAL_CODE_WIDTH_WORD, arrange_pipe_start_supports, longest_material_code,
+                                   material_code_column_width, normalize_transfer_fields, normalize_working_geometry,
+                                   oversized_material_code_records)
 from app.engines.iso_options import isolated_options
 from app.engines.diagnostics import native_diagnostics, pdms_error
 from app.engines.component_locators import component_locators
@@ -73,9 +75,7 @@ def test_connection(settings, password):
 
 
 def replace_text_record(lines, code, text):
-    value = text.encode('ascii')
-    chunks = [value[index:index+13] for index in range(0, len(value), 13)] or [b'']
-    replacement = [f'{code:5d} '.encode()+chunks[0], *[b'   -1 '+chunk for chunk in chunks[1:]]]
+    replacement = [row.encode('ascii') for row in text_records(code, text)]
     start = next((index for index, line in enumerate(lines[10:], 10) if line[:5].strip() == str(code).encode()), None)
     if start is None:
         raise InputError(f'源 IDF 缺少引擎资源记录 {code}，当前不能安全重定向。')
@@ -85,8 +85,17 @@ def replace_text_record(lines, code, text):
     lines[start:end] = replacement
 
 
+def reflow_material_code_records(lines, records):
+    """ISODRAFT reads only the first 13 bytes of each physical code record."""
+    oversized = list(oversized_material_code_records(lines, records))
+    for record, physical in reversed(oversized):
+        lines[physical] = [row.encode('ascii') for row in text_records(-20, record.text.strip())]
+    return bool(oversized)
+
+
 def prepare_transfer(data, install, directory, audit=None, welds=(), template_id='source', *,
-                     preserve_native=False, locator_probe=False, suppress_weld_numbers=False):
+                     preserve_native=False, locator_probe=False, suppress_weld_numbers=False,
+                     fit_material_code_column=True):
     if not str(directory).isascii() or re.search(r'[\r\n"&|<>^%!$]', str(directory)):
         raise InputError('PDMS 临时目录必须使用英文路径，请设置 PDMS_ISO_ENGINE_ROOT。')
     data, model, translated, cuts = embed_pipe_cuts(data, parse_idf(data), welds)
@@ -112,13 +121,23 @@ def prepare_transfer(data, install, directory, audit=None, welds=(), template_id
         data, geometry_audit = normalize_working_geometry(data)
     transfer_model = parse_idf(data)
     lines = data.removeprefix(b'\xef\xbb\xbf').splitlines()
+    reflowed = fit_material_code_column and reflow_material_code_records(lines, transfer_model.records)
     if not preserve_native:
+        if reflowed:
+            transfer_model = parse_idf(b'\r\n'.join(lines))
         lines = arrange_pipe_start_supports(lines, transfer_model)
     # PROCESS TRANSFERFILE restores the file's output switches, overriding the
     # macro's FILE/HYPERPLANT commands. CHECK exports can have both disabled.
-    # Keep layout and units, but always request the paired protocol we consume.
     effective_options = transfer_model.options.copy()
     effective_options[70], effective_options[73] = 17, 1
+    if fit_material_code_column:
+        longest = longest_material_code(transfer_model.materials)
+        if longest > material_code_column_width(effective_options):
+            effective_options[MATERIAL_CODE_WIDTH_WORD] = longest
+        if audit is not None:
+            audit['material_code_column_width'] = material_code_column_width(effective_options)
+            if reflowed:
+                audit['material_code_records_reflowed'] = True
     if suppress_weld_numbers:
         # The saved WELDNUMBERS word also takes effect during PROCESS.
         effective_options[52] = 0
@@ -155,7 +174,7 @@ def transfer_failure_message(data, log):
 
 def restore_idf(data, pipeline, settings, password, directory, progress=lambda *_: None, welds=(), template_id='source', *,
                 source_options=None, locator_probe=False, check_cancel=None, suppress_weld_numbers=False,
-                allow_empty_hits=False):
+                allow_empty_hits=False, fit_material_code_column=True):
     preserve_native = source_options is not None
     if preserve_native:
         install = validate_connection(settings)
@@ -170,7 +189,8 @@ def restore_idf(data, pipeline, settings, password, directory, progress=lambda *
     adaptation = {}
     transfer = prepare_transfer(data, install, directory, adaptation, welds, template_id,
                                 preserve_native=preserve_native, locator_probe=locator_probe,
-                                suppress_weld_numbers=suppress_weld_numbers)
+                                suppress_weld_numbers=suppress_weld_numbers,
+                                fit_material_code_column=fit_material_code_column)
     macro = directory/'render.mac'
     initialize = 'TTFONT INIT\n' if preserve_native else ''
     weld_commands = 'WELDNUMBERS OFF\nWELDID OFF\n' if suppress_weld_numbers else ''

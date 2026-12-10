@@ -22,11 +22,13 @@ from app.services.components.tables import COLUMNS
 from app.services.components.state import selection,job_unit
 from app.domain.weld_table import FIELDS, is_cross_line_supplement, local_weld_materials, table_cells
 from app.engines.catalogue import export_catalogue
+from app.engines.idf_format import longest_material_code, material_code_column_width, oversized_material_code_records
 from app.engines.pdms import restore_idf, validate_connection, validate_settings
 from app.engines.pipe_cuts import native_cuts_match, pipe_cut_rows
 from app.engines.weld_locators import needs_locator_update
 from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
+from app.parsers.idf_fields import TEXT_RECORD_WIDTH
 from app.rendering.export import render_drawings
 from app.services.bundles import pair_sheets
 from app.services.desktop_configuration import seed_configuration
@@ -676,6 +678,15 @@ class Jobs:
                 or (not is_synced_idf(job) and any(row.get('enabled') for row in job.get('component_objects', []))
                     and audit.get('component_locator_protocol') != 'component-context-v1')):
             return True
+        if 'material_code_column_width' not in audit:
+            materials = job.get('materials', {})
+            if longest_material_code(materials) > material_code_column_width(audit.get('effective_options', ())):
+                return True
+            if any(len(row['code']) > TEXT_RECORD_WIDTH for row in materials.values()):
+                source = (self.store.directory(job['id'])/'source.idf').read_bytes()
+                lines = source.removeprefix(b'\xef\xbb\xbf').splitlines()
+                if any(oversized_material_code_records(lines, parse_idf(source).records)):
+                    return True
         return (audit.get('weld_locator_protocol') in {'port-context-v2', 'port-context-v3'}
                 and needs_locator_update(self.load_model(job), job['welds'], audit))
 

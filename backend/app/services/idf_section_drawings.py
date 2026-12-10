@@ -73,7 +73,7 @@ def restore_sections(data, model, job, engine, settings, password, directory, op
         owners = {key: dict(value, component_id=original.get(value['component_id'], ''))
                   for key, value in audit.get('weld_locator_owners', {}).items()}
         combined.setdefault('weld_locator_owners', {}).update(owners)
-        for key in ('engine', 'input_options', 'effective_options',
+        for key in ('engine', 'input_options', 'effective_options', 'material_code_column_width', 'material_code_records_reflowed',
                     'component_locator_protocol', 'weld_locator_protocol'):
             if key in audit:
                 combined.setdefault(key, audit[key])

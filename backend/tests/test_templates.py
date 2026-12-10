@@ -1,6 +1,7 @@
 from pathlib import Path
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -9,11 +10,57 @@ from app.engines.pdms import prepare_transfer
 from app.main import create_app
 from app.parsers.idf import parse_idf
 from app.services.jobs import Jobs
-from tests.fixtures import bundle, idf
+from tests.fixtures import bundle, idf, text
 from tests.test_e3d import e3d_source
+from tests.test_native_bundle import native_files
 
 
 class TemplateTests(TestCase):
+    def test_normal_draw_replaces_an_old_narrow_base_before_using_saved_positions(self):
+        code = '012345678901234567'
+        source = idf().replace(text(-20, 'P-CS').encode(), text(-20, code).encode())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            service = Jobs(root, start_worker=False)
+            self.addCleanup(service.close)
+            created = service.create('restore', [('TEST.idf', source)])
+            job_id = created['id']
+
+            def old_engine(data, pipeline, settings, password, directory, **options):
+                directory.mkdir(parents=True)
+                native_files(directory)
+                header = parse_idf(data).options
+                header[27] = 8
+                return [], {'effective_options': header}
+
+            def updated_engine(data, pipeline, settings, password, directory, **options):
+                directory.mkdir(parents=True)
+                native_files(directory)
+                audit = {}
+                prepare_transfer(data, Path('C:/PDMS'), directory, audit, **options)
+                return [], audit
+
+            with (patch.object(service.settings, 'password', return_value='test'),
+                  patch('app.services.job_execution.engine_workspace_root', return_value=root/'engine')):
+                with patch('app.services.jobs.restore_idf', side_effect=old_engine):
+                    service.execute(job_id, 'restore')
+                base = service.store.get(job_id)
+                self.assertTrue(service.needs_native(base))
+                weld, = base['welds']
+                service.edit_weld(job_id, weld['weld_id'], {'number': '26', 'location': {
+                    'page': 1, 'x_mm': 70, 'y_mm': 80}}, base['revision'])
+                with patch('app.services.jobs.restore_idf', side_effect=updated_engine) as engine:
+                    service.execute(job_id, 'draw')
+                    service.execute(job_id, 'draw')
+                self.assertEqual(engine.call_count, 1)
+            drawn = service.store.get(job_id)
+            self.assertEqual(drawn['engine_audit']['material_code_column_width'], 18)
+            self.assertEqual(drawn['result']['annotated'], 1, drawn['error'])
+            row, = drawn['welds']
+            self.assertEqual(row['number'], '26')
+            self.assertEqual(row['location_status'], 'located')
+            self.assertTrue(any('旧图人工落点' in event['message'] for event in drawn['events']))
+
     def test_fixed_templates_preserve_transfer_options_and_enable_a_native_frame(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

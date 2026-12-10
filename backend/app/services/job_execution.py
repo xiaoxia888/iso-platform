@@ -14,7 +14,7 @@ from app.domain.templates import drawing_template
 from app.services.storage import timestamp
 from app.services.weld_checks import branch_location_conflicts
 from app.engines.pipe_cuts import CUT_PROTOCOL, embed_pipe_cuts, native_cuts_match, pipe_cut_rows
-from app.engines.idf_format import normalize_working_geometry
+from app.engines.idf_format import material_code_column_width, normalize_working_geometry
 from app.engines.workspace import engine_workspace_root
 from app.parsers.idf import parse_idf
 from app.services.paired_inputs import with_location_counts
@@ -41,6 +41,8 @@ def restore_job(service, job, engine, *, project=None):
     engine_directory = engine_workspace_root()/job['id']/uuid.uuid4().hex
     job = service.store.mutate(job['id'], lambda row: row.update(engine_run_dir=str(engine_directory), engine_attempted=True))
     service.rebuild(job)
+    previous_audit = job.get('engine_audit', {})
+    previous_width = material_code_column_width(previous_audit.get('effective_options', ()))
     settings, password = drawing_credentials(service, job, project=project)
     options = {'template_id': job.get('drawing_template', 'source')}
     if is_synced_idf(job):
@@ -61,6 +63,16 @@ def restore_job(service, job, engine, *, project=None):
     for path in engine_directory.iterdir():
         if path.is_file() and path.suffix.lower() in {'.idf', '.plt', '.hit', '.pdf', '.dxf', '.log', '.txt', '.json'}:
             shutil.copy2(path, generated/path.name)
+    material_layout_changed = (audit.get('material_code_column_width', previous_width) != previous_width
+                               or (audit.get('material_code_records_reflowed')
+                                   and not previous_audit.get('material_code_records_reflowed')))
+    if job['pages'] and material_layout_changed:
+        manual = [row for row in [*job['welds'], *job.get('component_objects', [])]
+                  if row.get('location_status') == 'manual']
+        for row in manual:
+            row.update(location=None, location_status='unresolved', location_candidates=[])
+        if manual:
+            record_event(job, f'材料代码调整后底图已重新排版，已清除 {len(manual)} 个旧图人工落点。')
     job.update(bundle_dir=str(generated), engine_audit=audit)
     job['generated_inputs'] = [{'name': path.name, 'size': path.stat().st_size,
                                 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
